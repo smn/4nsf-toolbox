@@ -15,6 +15,7 @@ the debug UART (--serial /dev/ttyUSB0) or, once networking exists, --host.
   deploy.py rm   "\\My Flash Disk\\0emu\\hello.exe"
   deploy.py mkdir "\\My Flash Disk\\dev"
   deploy.py run  "\\My Flash Disk\\0emu\\hello.exe" [--wait SECONDS] [-- args...]
+  deploy.py kill 0xd9000a                        (pid as printed by run)
   deploy.py push hello.exe "\\My Flash Disk\\dev" --run     # put + run in one go
 
 Protocol: frames of u32 magic 'CEA1', u8 cmd/status, u32 len, payload
@@ -28,7 +29,7 @@ import sys
 import time
 
 MAGIC = 0x31414543
-PING, PUT, CHUNK, CLOSE, GET, RUN, LIST, DEL, MKDIR, REBOOT = range(1, 11)
+PING, PUT, CHUNK, CLOSE, GET, RUN, LIST, DEL, MKDIR, REBOOT, KILL = range(1, 12)
 CHUNK_SIZE = 16384
 
 
@@ -139,6 +140,7 @@ def main():
     p = sub.add_parser("run"); p.add_argument("exe"); p.add_argument("--wait", type=float, default=0); p.add_argument("args", nargs="*")
     p = sub.add_parser("push"); p.add_argument("local", nargs="+"); p.add_argument("folder"); p.add_argument("--run", action="store_true"); p.add_argument("--wait", type=float, default=0)
     sub.add_parser("reboot")
+    p = sub.add_parser("kill"); p.add_argument("pid", help="process id as printed by run (hex with 0x, or decimal)")
     a = ap.parse_args()
 
     link = Link(a)
@@ -172,6 +174,8 @@ def main():
             sys.exit(run(link, f'"{remote_join(a.folder, a.local[0])}"', a.wait))
     elif a.cmd == "reboot":
         link.call(REBOOT); print("agent stopped")
+    elif a.cmd == "kill":
+        link.call(KILL, struct.pack("<I", int(a.pid, 0))); print("terminated")
 
 
 if __name__ == "__main__":

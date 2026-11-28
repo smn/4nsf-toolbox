@@ -32,7 +32,8 @@ enum {
     CMD_LIST = 7,   /* path\0 -> OK text lines "name\tsize\tattrs\n" */
     CMD_DEL = 8,    /* path\0 -> OK */
     CMD_MKDIR = 9,  /* path\0 -> OK */
-    CMD_REBOOT = 10 /* -> OK, then the agent exits (the watchdog/launcher decides what happens) */
+    CMD_REBOOT = 10,/* -> OK, then the agent exits (the watchdog/launcher decides what happens) */
+    CMD_KILL = 11   /* u32 pid -> OK (TerminateProcess; pids come from CMD_RUN) */
 };
 
 typedef struct {
@@ -374,6 +375,16 @@ static void serve(transport_t *t)
         case CMD_DEL: DeleteFileW((wchar_t *)payload) ? ok(t) : err(t, GetLastError()); break;
         case CMD_MKDIR: CreateDirectoryW((wchar_t *)payload, NULL) ? ok(t) : err(t, GetLastError()); break;
         case CMD_REBOOT: ok(t); return;
+        case CMD_KILL: {
+            DWORD pid = 0;
+            HANDLE h;
+            if (len >= 4) memcpy(&pid, payload, 4);
+            h = OpenProcess(0, FALSE, pid);
+            if (h && TerminateProcess(h, 1)) { CloseHandle(h); ok(t); }
+            else { if (h) CloseHandle(h); err(t, GetLastError()); }
+            dbg("kill pid %08x", pid);
+            break;
+        }
         default: err(t, ERROR_INVALID_FUNCTION); break;
         }
     }
