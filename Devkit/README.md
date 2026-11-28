@@ -15,6 +15,7 @@ Everything needed to compile, deploy and run C/C++ programs for the device
 | `lib/` | mbedTLS 3.6 for CE: `fetch-mbedtls.sh` (sources + Mozilla CA bundle, not committed), `mbedtls_config_ce.h`, the platform glue `mbedtls_ce.c`, `pem2c.py` |
 | `samples/https_get/` | `https_get.exe`: fetches a URL over TLS 1.2 with certificate verification, through winsock or an HTTP CONNECT proxy |
 | `tunnel/` + `tunnel.py` | TCP over the emulator's third UART: `sertun.exe` is a CONNECT proxy on `127.0.0.1:8443` in the guest, `tunnel.py` opens the real connections on the host |
+| `tools/` | AppCom probes: `acspy.exe` (UDP proxy with hex dump), `acsend.exe` (send one AppCom message), `acdecode.py` (decode a capture), `pskill.exe` (kill a process by window class) |
 
 ## Toolchain
 
@@ -178,6 +179,21 @@ On the device the same binary talks to the real network: the Bluetooth
 tether to the phone (the DUN/PPP link `ConConf.ini` dials) gives the
 Navigon an IP address, and `https_get.exe https://...` with no `--proxy`
 goes straight out through winsock.
+
+## Talking to the VW apps (AppCom)
+
+The shell, Navigon and the phone app exchange UDP datagrams on loopback;
+[docs/appcom.md](../docs/appcom.md) documents the wire format, the ports,
+the messages seen in the emulator and, verified end to end, the message
+that makes Navigon navigate to an address:
+
+```sh
+python3 Devkit/deploy.py run "\\My Flash Disk\\dev\\acsend.exe" --wait 5 -- \
+    27011 27017 12 [ i:0 s:Hotel+Adlon s:Unter+den+Linden s:77 s:Berlin s:10117 s:DEU _ ]
+```
+
+`make tools` builds the probes; `build-navigon.sh` puts them on the
+emulator disk with the rest of `bin/`.
 
 ## Where to go from here
 

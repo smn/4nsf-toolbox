@@ -19,7 +19,7 @@ CFLAGS := -O2 -Wall -D_WIN32_WCE=0x600 -DUNICODE -D_UNICODE
 LDFLAGS := -static -Wl,--image-base,0x10000
 BIN    := bin
 
-all: hello hellocpp agent ports tunnel
+all: hello hellocpp agent ports tunnel tools
 
 # --- mbedTLS (TLS 1.2 client) -------------------------------------------
 # Sources are fetched by lib/fetch-mbedtls.sh (not committed); configured by
@@ -70,6 +70,21 @@ $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lws2
 	$(STRIP) $@
 
+# small guest utilities: AppCom UDP spy, kill-by-window
+tools: $(BIN)/acspy.exe $(BIN)/pskill.exe $(BIN)/acsend.exe
+
+$(BIN)/acspy.exe: tools/acspy.c | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lws2
+	$(STRIP) $@
+
+$(BIN)/acsend.exe: tools/acsend.c | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lws2
+	$(STRIP) $@
+
+$(BIN)/pskill.exe: tools/pskill.c | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+	$(STRIP) $@
+
 hello: $(BIN)/hello.exe
 hellocpp: $(BIN)/hellocpp.exe
 agent: $(BIN)/ceagent.exe
@@ -107,4 +122,4 @@ deploy: all
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel deploy clean
+.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel tools deploy clean
