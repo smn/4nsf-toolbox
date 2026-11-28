@@ -241,7 +241,10 @@ QEMU's vexpress board has four UARTs; the image registers UART1 as `COM1:`.
 Devkit's `addport.exe` (run by `launch-all`) adds `COM2:` and `COM3:` with a
 small polled PL011 driver built from `Devkit/drivers/pl011poll`. Current
 use: `COM1:` GPS (`tools/nmea.py`), `COM2:` the deploy agent
-(`Devkit/deploy.py`), `COM3:` free (for the car's BAP link, for example).
+(`Devkit/deploy.py`), `COM3:` the TCP tunnel (`Devkit/tunnel.py` on the
+host, `sertun.exe` in the guest) that gives the NIC-less guest an internet
+connection through an HTTP CONNECT proxy on `127.0.0.1:8443`; see "HTTPS
+with mbedTLS" in the Devkit README.
 
 ## VM snapshots
 

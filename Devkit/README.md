@@ -11,7 +11,10 @@ Everything needed to compile, deploy and run C/C++ programs for the device
 | `samples/hello/` | `hello.c` (plain Win32 CE) and `hellocpp.cpp` (libstdc++, exceptions) |
 | `agent/ceagent.c` | In-guest deploy agent: file transfer, directory listing and process start over a serial port or TCP |
 | `drivers/pl011poll/` | `pl011poll.dll`, a polled PL011 UART stream driver (kernel mode, loaded at run time), and `addport.exe`, which registers it as `COM2:`/`COM3:` in the emulator so GPS, the agent and a third channel each get a port |
-| `deploy.py` | Host side of the agent: `put`, `get`, `ls`, `rm`, `mkdir`, `run`, `push --run` |
+| `deploy.py` | Host side of the agent: `put`, `get`, `ls`, `rm`, `mkdir`, `run`, `kill`, `push --run` |
+| `lib/` | mbedTLS 3.6 for CE: `fetch-mbedtls.sh` (sources + Mozilla CA bundle, not committed), `mbedtls_config_ce.h`, the platform glue `mbedtls_ce.c`, `pem2c.py` |
+| `samples/https_get/` | `https_get.exe`: fetches a URL over TLS 1.2 with certificate verification, through winsock or an HTTP CONNECT proxy |
+| `tunnel/` + `tunnel.py` | TCP over the emulator's third UART: `sertun.exe` is a CONNECT proxy on `127.0.0.1:8443` in the guest, `tunnel.py` opens the real connections on the host |
 
 ## Toolchain
 
@@ -98,6 +101,83 @@ On the device: copy the files over USB mass storage, start them from
 `autorunce.mscr` or a `.lnk`, and run the agent on the debug UART with a
 USB-serial adapter (`deploy.py --serial /dev/ttyUSB0`). The protocol is
 transport-agnostic, so a Bluetooth SPP channel can carry it later.
+
+## HTTPS with mbedTLS
+
+The device's own TLS (`schannel`/WinInet on CE 6) stops at TLS 1.0, which
+no public API accepts any more. The fix is to carry a TLS library in the
+app, and mbedTLS compiles for this platform unchanged: `lib/` holds a
+client-only configuration (TLS 1.2, ECDHE-RSA/ECDSA, RSA, AES-GCM/CBC,
+SHA-2, X.509 with SNI and ALPN; no file system, sockets, PSA or server
+code) and 40 lines of glue (`CeGenRandom` as the entropy source, `gmtime`,
+`GetTickCount`, a volatile-loop `zeroize`). `make mbedtls` fetches the
+pinned release, compiles `library/*.c` with CeGCC into
+`bin/libmbedtls_ce.a` (430 KB, ARM `umlal` bignum asm on) and `make
+https_get` links the sample with the Mozilla root set from `cacert.pem`
+turned into a C array by `pem2c.py` (118 roots, 178 KB; `https_get.exe` is
+457 KB in total).
+
+```sh
+cd Devkit
+CEGCC=/opt/cegcc-arm make mbedtls https_get tunnel
+```
+
+Using it in your own code: include `lib/mbedtls/include`, define
+`MBEDTLS_CONFIG_FILE='"mbedtls_config_ce.h"'`, link
+`bin/libmbedtls_ce.a -lws2`. Open the socket yourself (`ws2.dll`, as on any
+Windows), hand `send`/`recv` to `mbedtls_ssl_set_bio`, give the parsed
+`ca_bundle_pem` to `mbedtls_ssl_conf_ca_chain` and set the host name with
+`mbedtls_ssl_set_hostname`; `samples/https_get/https_get.c` is the complete
+pattern in 400 lines. Adding TLS 1.3 means enabling `MBEDTLS_PSA_CRYPTO_C`
+in the config; it is not needed, every server still speaks 1.2.
+
+Testing it in the emulator, which has no network card: `sertun.exe` runs in
+the guest and turns `COM3:` into an HTTP CONNECT proxy on
+`127.0.0.1:8443`; `tunnel.py` sits on the other end of that UART
+(`127.0.0.1:5557`) and opens the real TCP connections, directly or through
+the proxy in `$HTTPS_PROXY`. Any program that can use a proxy gets the
+internet this way.
+
+```sh
+Emulator/start-vw.sh --resume vw                            # or a fresh boot
+python3 Devkit/tunnel.py &                                  # host end of COM3:
+python3 Devkit/deploy.py run "\My Flash Disk\dev\sertun.exe"   # guest end (COM3: 8443)
+python3 Devkit/deploy.py run "\My Flash Disk\dev\https_get.exe" --wait 60 -- \
+    https://www.howsmyssl.com/a/check --proxy 127.0.0.1:8443 --quiet
+python3 Devkit/deploy.py get "\My Flash Disk\dev\https_get.log" https_get.log
+python3 Devkit/deploy.py get "\My Flash Disk\dev\https_get.out" check.json
+```
+
+Results from the emulator (Compact 7, Cortex-A15 emulated by TCG):
+
+| Site | Chain | Negotiated | Handshake | Verify |
+|---|---|---|---|---|
+| www.howsmyssl.com | Let's Encrypt, RSA 2048 | TLS 1.2, ECDHE-RSA-AES128-GCM-SHA256 | 0.35 s | trusted |
+| www.google.com | Google Trust Services, ECDSA P-256 | TLS 1.2, ECDHE-ECDSA-AES128-GCM-SHA256 | 3.5 s | trusted |
+| curl.se (200 KB file) | Let's Encrypt, RSA 2048 | TLS 1.2, ECDHE-RSA-AES128-GCM-SHA256 | 0.43 s | trusted |
+
+howsmyssl's report for the client: TLS 1.2, ephemeral keys, no insecure
+suites, rating "Improvable" (which it gives to anything without 1.3).
+Loading the 118 roots takes 90 ms; the 200 KB download took 14 s, which is
+the polled UART, not TLS. The ECDSA handshake is slower because every
+P-256 verification runs in software bignum; on the device's 400 MHz
+ARM1176 expect the same order of magnitude, so keep connections open
+(HTTP keep-alive) rather than handshaking per request. The sample writes
+`https_get.log` next to itself with the chain, timings and any verify
+failure, and shows the result in a MessageBox unless `--quiet`.
+
+![https_get in the emulator](../Emulator/screenshot-https-get.png)
+
+`--cafile FILE` swaps the built-in roots (a corporate TLS-inspecting proxy,
+or a private CA for your own relay), `--insecure` reports but does not
+enforce verification, `--debug 1..4` dumps the handshake into the log. The
+clock matters: certificate validity is checked against `time()`, and the
+device sets its clock from GPS.
+
+On the device the same binary talks to the real network: the Bluetooth
+tether to the phone (the DUN/PPP link `ConConf.ini` dials) gives the
+Navigon an IP address, and `https_get.exe https://...` with no `--proxy`
+goes straight out through winsock.
 
 ## Where to go from here
 

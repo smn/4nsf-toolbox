@@ -17,7 +17,7 @@ Emulator/build-navigon.sh           # one-time: download the VW package, build t
 Emulator/run-emulator.sh --navigon  # the full VW environment
 ```
 
-The [Devkit](Devkit/README.md) folder adds a Windows CE cross-compiler (CeGCC, Docker image or native), C and C++ samples, and a deploy agent so your own programs reach the emulator or a device with one command.
+The [Devkit](Devkit/README.md) folder adds a Windows CE cross-compiler (CeGCC, Docker image or native), C and C++ samples, and a deploy agent so your own programs reach the emulator or a device with one command. It also builds mbedTLS for the platform, with an `https_get` sample that fetches modern-TLS sites with certificate verification (the device's own TLS stops at 1.0), and a serial tunnel that gives the emulator internet access.
 
 Everything runs on a stock `qemu-system-arm`; one optional convenience, restoring VM snapshots for a few-seconds restart, needs a one-line QEMU patch that the Emulator folder carries with a build script ([details](Emulator/README.md#vm-snapshots)).
 

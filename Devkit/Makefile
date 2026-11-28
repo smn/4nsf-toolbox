@@ -14,11 +14,61 @@ TOOL   := $(dir $(lastword $(MAKEFILE_LIST)))cegcc.sh
 CC     := $(TOOL) arm-mingw32ce-gcc
 CXX    := $(TOOL) arm-mingw32ce-g++
 STRIP  := $(TOOL) arm-mingw32ce-strip
+AR     := $(TOOL) arm-mingw32ce-ar
 CFLAGS := -O2 -Wall -D_WIN32_WCE=0x600 -DUNICODE -D_UNICODE
 LDFLAGS := -static -Wl,--image-base,0x10000
 BIN    := bin
 
-all: hello hellocpp agent ports
+all: hello hellocpp agent ports tunnel
+
+# --- mbedTLS (TLS 1.2 client) -------------------------------------------
+# Sources are fetched by lib/fetch-mbedtls.sh (not committed); configured by
+# lib/mbedtls_config_ce.h; lib/mbedtls_ce.c supplies entropy and the clock.
+MBEDTLS_DIR := lib/mbedtls
+MBEDTLS_SRC := $(wildcard $(MBEDTLS_DIR)/library/*.c) lib/mbedtls_ce.c
+MBEDTLS_OBJ := $(patsubst %.c,$(BIN)/mbedtls-obj/%.o,$(notdir $(MBEDTLS_SRC)))
+MBEDTLS_CFLAGS := -I$(MBEDTLS_DIR)/include -I$(MBEDTLS_DIR)/library -Ilib \
+                  -DMBEDTLS_CONFIG_FILE='"mbedtls_config_ce.h"'
+MBEDTLS_LIB := $(BIN)/libmbedtls_ce.a
+
+# the wildcard above is evaluated when make starts, so fetch first and build
+# the library in a sub-make that sees the sources
+mbedtls:
+	@lib/fetch-mbedtls.sh
+	@$(MAKE) --no-print-directory $(MBEDTLS_LIB)
+
+$(BIN)/mbedtls-obj:
+	mkdir -p $(BIN)/mbedtls-obj
+
+$(BIN)/mbedtls-obj/%.o: $(MBEDTLS_DIR)/library/%.c lib/mbedtls_config_ce.h | $(BIN)/mbedtls-obj
+	$(CC) $(CFLAGS) $(MBEDTLS_CFLAGS) -c -o $@ $<
+
+$(BIN)/mbedtls-obj/mbedtls_ce.o: lib/mbedtls_ce.c lib/mbedtls_config_ce.h | $(BIN)/mbedtls-obj
+	$(CC) $(CFLAGS) $(MBEDTLS_CFLAGS) -c -o $@ $<
+
+$(MBEDTLS_LIB): $(MBEDTLS_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+# Mozilla CA roots as a C array (lib/pem2c.py)
+$(BIN)/ca_bundle.c: lib/cacert.pem lib/pem2c.py | $(BIN)
+	python3 lib/pem2c.py $< $@
+
+https_get:
+	@lib/fetch-mbedtls.sh
+	@$(MAKE) --no-print-directory $(BIN)/https_get.exe
+
+$(BIN)/https_get.exe: samples/https_get/https_get.c $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(BIN)
+	$(CC) $(CFLAGS) $(MBEDTLS_CFLAGS) $(LDFLAGS) -o $@ samples/https_get/https_get.c $(BIN)/ca_bundle.c $(MBEDTLS_LIB) -lws2
+	$(STRIP) $@
+
+# serial TCP tunnel: the emulator has no NIC, sertun.exe is a CONNECT proxy on
+# 127.0.0.1:8443 that relays through COM3: to tunnel.py on the host
+tunnel: $(BIN)/sertun.exe
+
+$(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lws2
+	$(STRIP) $@
 
 hello: $(BIN)/hello.exe
 hellocpp: $(BIN)/hellocpp.exe
@@ -57,4 +107,4 @@ deploy: all
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all hello hellocpp agent ports deploy clean
+.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel deploy clean
