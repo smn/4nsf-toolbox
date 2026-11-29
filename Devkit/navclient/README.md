@@ -6,9 +6,32 @@ search. Map matching, the announcement logic and the voice run on the
 device. There is no server of your own in between and nothing to install on
 the phone.
 
-
 Status: version 0.2, developed and verified in the emulator. It has not run
 on a physical unit yet; see "On the device" for what is open there.
+
+## A drive across Berlin
+
+Alexanderplatz to the Olympiastadion, sent to the client as
+`/nav?q=Olympiastadion+Berlin` and driven with the GPS simulator: 14 km and
+27 steps along Unter den Linden, around the Großer Stern and
+Ernst-Reuter-Platz and out over the Kaiserdamm.
+
+<p>
+<img src="../../Emulator/screenshot-nav-berlin-start.png" width="49%" alt="Guidance starts on Alexanderstraße: a U-turn with its lanes">
+<img src="../../Emulator/screenshot-nav-berlin-overview.png" width="49%" alt="Route overview from Alexanderplatz to the Olympiastadion">
+</p>
+<p>
+<img src="../../Emulator/screenshot-nav-berlin-lanes.png" width="49%" alt="Unter den Linden: road shield and lane guidance for the turn into Wilhelmstraße">
+<img src="../../Emulator/screenshot-nav-berlin-roundabout.png" width="49%" alt="The Großer Stern roundabout, second exit">
+</p>
+<p>
+<img src="../../Emulator/screenshot-nav-berlin-then.png" width="49%" alt="Steubenplatz: lanes and the turn that follows">
+<img src="../../Emulator/screenshot-nav-berlin-steps.png" width="49%" alt="The instruction list">
+</p>
+<p>
+<img src="../../Emulator/screenshot-nav-berlin-night.png" width="49%" alt="Night colours, recoloured from the day tiles">
+<img src="../../Emulator/screenshot-nav-berlin-arrived.png" width="49%" alt="Arrived at the Olympiastadion">
+</p>
 
 ## What it does
 
@@ -74,7 +97,6 @@ uncomment one.
 | Mapbox navigation day and night | yes | sharp 512 px tiles, a real night style |
 | MapTiler streets and streets dark | yes | |
 | TomTom basic main and night | yes | |
-
 
 `tile_scale=2` draws the map twice as large (bigger roads and labels for
 this small screen): with a 512 px source it stays sharp, with a 256 px
@@ -158,6 +180,10 @@ points to leave the route and see the recalculation.
   PDOK maps, double-size tiles, night colours, the VW typeface, road
   shields for motorways and provincial roads, lanes in the card, and the Piper clips
   joined at 22 kHz.
+- Alexanderplatz to the Olympiastadion in Berlin (14.3 km, 27 steps): the
+  whole drive on the route, both big roundabouts with the right exit
+  numbers, lane guidance on Unter den Linden and at Steubenplatz, B 2
+  shields, arrival at the stadium.
 
 ## On the device
 

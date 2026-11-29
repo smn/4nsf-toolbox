@@ -23,6 +23,35 @@ Everything runs on a stock `qemu-system-arm`; one optional convenience, restorin
 
 The folder also documents what was needed to get there (hidden-flash pairing, loader and timer quirks, the software map renderer) and ships the tooling used: a mouse-driven VNC controller, an NMEA GPS feeder, a Windows CE API tracer on QEMU's gdbstub, PE patching and stub-DLL generators, and small in-guest test programs. See [Emulator/README.md](Emulator/README.md) for the details and the current limits (no vehicle data, Bluetooth or GL ES yet).
 
+## Online navigation
+
+[Devkit/navclient](Devkit/navclient/README.md) is a new navigation app for the device: map tiles, routes and address search come straight from web services over the phone's data link, and the guidance and the voice run on the device. There is no server in between and nothing to install on the phone; a destination is sent from the phone's browser or an iOS Shortcut. These pictures are from a drive across Berlin in the emulator, Alexanderplatz to the Olympiastadion (14 km, 27 steps):
+
+<p>
+<img src="Emulator/screenshot-nav-berlin-start.png" width="49%" alt="Guidance starts on Alexanderstraße: a U-turn with its lanes">
+<img src="Emulator/screenshot-nav-berlin-overview.png" width="49%" alt="Route overview from Alexanderplatz to the Olympiastadion">
+</p>
+<p>
+<img src="Emulator/screenshot-nav-berlin-lanes.png" width="49%" alt="Unter den Linden: road shield and lane guidance for the turn into Wilhelmstraße">
+<img src="Emulator/screenshot-nav-berlin-roundabout.png" width="49%" alt="The Großer Stern roundabout, second exit">
+</p>
+<p>
+<img src="Emulator/screenshot-nav-berlin-then.png" width="49%" alt="Steubenplatz: lanes and the turn that follows">
+<img src="Emulator/screenshot-nav-berlin-steps.png" width="49%" alt="The instruction list">
+</p>
+<p>
+<img src="Emulator/screenshot-nav-berlin-night.png" width="49%" alt="Night colours">
+<img src="Emulator/screenshot-nav-berlin-arrived.png" width="49%" alt="Arrived at the Olympiastadion">
+</p>
+
+```sh
+Emulator/start-vw.sh --nav                                          # boot, tunnel, client
+python3 Emulator/tools/nmea.py --lat 52.52286 --lon 13.41449 &      # the car stands on Alexanderstraße
+curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"            # what the phone would send
+```
+
+It has been developed and verified in the emulator and has not run on a physical unit yet; [the README](Devkit/navclient/README.md#on-the-device) lists what is open there.
+
 ## Hardware notes
 
 [docs/hardware.md](docs/hardware.md) collects what the firmware reveals about the device: Cartesio+ SoC, CSR BlueCore 5 Bluetooth (classic only), a Mentor MUSB OTG USB controller that the boot loader already drives in host mode, the unsigned boot chain with its SD-card recovery and live-boot modes, and the hidden-flash layout.

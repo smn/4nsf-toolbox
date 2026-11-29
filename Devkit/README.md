@@ -202,6 +202,7 @@ to the services directly over TLS, with no server of your own. Everything
 about it, including what has and has not been verified, is in
 [navclient/README.md](navclient/README.md).
 
+![Lane guidance in the navigation client](../Emulator/screenshot-nav-berlin-lanes.png)
 
 ## Talking to the VW apps (AppCom)
 
