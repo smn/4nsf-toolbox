@@ -17,6 +17,8 @@ typedef struct {
     int show_speed;
     char route_url[400];        /* {from} {to} as "lon,lat"; {bearing} optional */
     char geocode_url[400];      /* {q}, optional {lat} {lon} */
+    char traffic_url[300];      /* JSON feed of current obstructions (traffic.c); empty: no traffic warnings */
+    char map_file[260];         /* offline vector map (.vmap, see mkvmap.py); tiles outside it come from tile_url */
     char suggest_url[400];      /* the same, asked while typing; empty: no suggestions */
     char user_agent[96];
     char proxy_host[64];
@@ -75,6 +77,28 @@ void gps_get(gps_t *out);
 void gps_feed_position(double lat, double lon);     /* from Navigon over AppCom */
 void gps_feed_speed(int kmh);
 
+/* ---- traffic.c -------------------------------------------------------------- */
+typedef struct {
+    int type;                   /* the feed's own: 4 jam, 5 incident, 7 closure */
+    char road[12], what[48], where[120];
+    double lat, lon;
+    int delay_min, length_m;
+    float progress;             /* metres along the route, once matched to one */
+} jam_t;
+extern volatile LONG traffic_active;
+void traffic_init(HWND notify);
+void traffic_refresh(void);
+int traffic_on_route(const route_t *r, jam_t *out, int max);
+
+/* ---- places.c --------------------------------------------------------------- */
+typedef struct { int fav; double lat, lon; char name[96]; } saved_t;
+void saved_load(void);                          /* also restores the voice switch */
+void saved_store(void);
+int saved_count(void);                          /* favourites first, then recent places, newest first */
+const saved_t *saved_get(int i);
+void saved_visit(double lat, double lon, const char *name);
+void saved_toggle(int i);
+
 /* ---- voice.c ---------------------------------------------------------------- */
 void voice_init(void);
 void voice_say(const utter_t *u);
@@ -99,6 +123,7 @@ void app_steps_text(char *out, int len);
 #define WM_APP_DEST   (WM_APP + 4)  /* lParam dest_t* (malloc) */
 #define WM_APP_PLACES (WM_APP + 5)  /* wParam count, lParam place_t* (malloc) */
 #define WM_APP_STOP   (WM_APP + 6)
+#define WM_APP_TRAFFIC (WM_APP + 8) /* a new list of obstructions has arrived */
 #define WM_APP_SUGGEST (WM_APP + 7) /* wParam count, lParam place_t* (malloc), [count] holds the query */
 
 #endif

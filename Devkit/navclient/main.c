@@ -12,6 +12,7 @@
 #include <string.h>
 #include "nav.h"
 #include "gfx.h"
+#include "vmap.h"
 
 #define PI 3.14159265358979323846
 
@@ -25,7 +26,11 @@ static uint16_t *g_map;                 /* MS x MS north-up map for the rotated 
 static int MS;
 static HFONT f_tiny, f_small, f_med, f_bold, f_num, f_big;
 
-enum { SCR_MAP, SCR_MENU, SCR_KEYS, SCR_RESULTS, SCR_STEPS };
+enum { SCR_MAP, SCR_MENU, SCR_KEYS, SCR_RESULTS, SCR_STEPS, SCR_SAVED };
+static int g_saved_page;
+/* obstructions on the route, nearest first (traffic.c) */
+static jam_t g_jams[6];
+static int g_njams;
 static int g_screen = SCR_MAP;
 
 /* view */
@@ -71,7 +76,8 @@ static RECT g_blk[16];
 static int g_nblk;
 static uint32_t g_drag_wx, g_drag_wy;
 
-enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN,
+enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN, B_MUTE, B_TRAFFIC,
+       SV_ROW = 400, SV_STAR = 410, SV_PREV = 420, SV_NEXT, SV_BACK, M_SAVED,
        M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT, M_OVERVIEW, M_STEPS,
        S_PREV = 40, S_NEXT, S_BACK,
        K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310, K_SUGG = 320 };
@@ -541,12 +547,41 @@ static void pill(int cx, int y, const char *msg, uint16_t bg, COLORREF fg)
     text(cx - w / 2 + 12, y, w - 24, 28, f_small, fg, msg, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
+/* Place names of the offline map, upright whatever way the map is turned.
+ * The list is sorted by importance, so the first that fit win. */
+static void draw_places(void)
+{
+    RECT used[14];
+    int nused = 0, n = vmap_place_count();
+    COLORREF ink = g_night ? rgb(214, 220, 230) : rgb(40, 44, 52), halo = g_night ? rgb(16, 20, 26) : rgb(250, 248, 244);
+    for (int i = 0; i < n && nused < 14; i++) {
+        const vplace_t *p = vmap_place(i);
+        HFONT f = p->rank <= 2 ? f_med : f_small;
+        int sx, sy, w, h = p->rank <= 2 ? 22 : 18, hit = 0;
+        RECT r;
+        if (v_zoom < vmap_place_zoom(p->rank)) break;               /* the ranks after this one need more zoom still */
+        if (p->rank <= 1 && v_zoom >= 14) continue;                 /* inside the city its name is no help */
+        w2s(p->wx >> 2, p->wy >> 2, &sx, &sy);
+        if (sx < 30 || sy < 10 || sx > W - 30 || sy > H - 10) continue;
+        w = text_w(f, p->name) + 6;
+        r.left = sx - w / 2; r.top = sy - h / 2; r.right = r.left + w; r.bottom = r.top + h;
+        for (int k = 0; k < nused && !hit; k++)
+            hit = r.left < used[k].right + 8 && r.right > used[k].left - 8 && r.top < used[k].bottom + 4 && r.bottom > used[k].top - 4;
+        if (hit) continue;
+        used[nused++] = r;
+        for (int d = 0; d < 4; d++)
+            text(r.left + (d == 0) - (d == 1), r.top + (d == 2) - (d == 3), w, h, f, halo, p->name, DT_CENTER | DT_VCENTER);
+        text(r.left, r.top, w, h, f, ink, p->name, DT_CENTER | DT_VCENTER);
+    }
+}
+
 static void draw_map_screen(void)
 {
     char buf[200];
     int sx, sy;
     set_view_frame();
     draw_map();
+    if (vmap_loaded()) draw_places();
     draw_route();
     if (g_route) dot(g_route->wx[g_route->npts - 1], g_route->wy[g_route->npts - 1], 8, gfx_rgb(226, 44, 44), C_WHITE);
     if (g_guiding && g_guide.next >= 0) {
@@ -554,6 +589,11 @@ static void draw_map_screen(void)
         dot(g_route->wx[n->pt], g_route->wy[n->pt], 6, C_WHITE, gfx_rgb(14, 70, 190));
     }
     if (g_pin) dot(pin_wx, pin_wy, 8, gfx_rgb(255, 150, 0), C_WHITE);
+    for (int i = 0; g_guiding && i < g_njams; i++) {
+        uint32_t jx, jy;
+        world_from_ll(g_jams[i].lat, g_jams[i].lon, &jx, &jy);
+        dot(jx, jy, 7, g_jams[i].type == 7 ? gfx_rgb(200, 40, 40) : gfx_rgb(232, 130, 20), C_WHITE);
+    }
     w2s(p_wx, p_wy, &sx, &sy);
     gfx_puck((float) sx, (float) sy, p_heading - v_rot, g_gps.valid ? C_BLUE : gfx_rgb(140, 140, 140));
 
@@ -581,6 +621,21 @@ static void draw_map_screen(void)
     /* round buttons on the right: zoom, back to the car, menu */
     {
         int bx = W - 28, by = 96;
+        {
+            /* voice on or off: a loudspeaker, struck through when silent */
+            int my = by - 46;
+            float sp[12] = { bx - 10.0f, my - 3.5f, bx - 6.0f, my - 3.5f, bx - 0.5f, my - 8.5f,
+                             bx - 0.5f, my + 8.5f, bx - 6.0f, my + 3.5f, bx - 10.0f, my + 3.5f };
+            uint16_t ink = cfg.voice ? C_WHITE : gfx_rgb(150, 154, 162);
+            map_button(B_MUTE, bx, my);
+            gfx_poly(sp, 6, ink, 32);
+            if (cfg.voice) {
+                gfx_line(bx + 3.5f, my - 4.0f, bx + 5.5f, (float) my, 2, ink, 32);
+                gfx_line(bx + 5.5f, (float) my, bx + 3.5f, my + 4.0f, 2, ink, 32);
+                gfx_line(bx + 7.5f, my - 7.5f, bx + 10.5f, (float) my, 2, ink, 32);
+                gfx_line(bx + 10.5f, (float) my, bx + 7.5f, my + 7.5f, 2, ink, 32);
+            } else gfx_line(bx - 10.0f, my + 10.0f, bx + 10.0f, my - 10.0f, 3, gfx_rgb(232, 64, 56), 32);
+        }
         map_button(B_ZIN, bx, by);
         gfx_line(bx - 8.0f, (float) by, bx + 8.0f, (float) by, 3, C_WHITE, 32);
         gfx_line((float) bx, by - 8.0f, (float) bx, by + 8.0f, 3, C_WHITE, 32);
@@ -595,6 +650,23 @@ static void draw_map_screen(void)
         for (int i = -1; i <= 1; i++) gfx_line(bx - 8.0f, H - 28 + i * 6.0f, bx + 8.0f, H - 28 + i * 6.0f, 2.6f, C_WHITE, 32);
     }
     if (net_fail_streak >= 3) pill(W - 110, 16, "no data link", gfx_rgb(190, 36, 36), rgb(255, 255, 255));
+    else if (g_guiding && g_route) {
+        /* the next obstruction ahead on the route: road, delay or kind, distance. A tap tells more. */
+        for (int i = 0; i < g_njams; i++) {
+            const jam_t *j = &g_jams[i];
+            float ahead = j->progress - g_guide.snap.progress;
+            char msg[80], d[24];
+            int w;
+            if (ahead < -300) continue;
+            fmt_dist(ahead > 0 ? ahead : 0, d, sizeof d);
+            if (j->delay_min > 0) snprintf(msg, sizeof msg, "%s +%d min, %s", j->road, j->delay_min, d);
+            else snprintf(msg, sizeof msg, "%s %s, %s", j->road, j->type == 7 ? "closed" : j->type == 4 ? "jam" : "incident", d);
+            pill(W - 150, 16, msg, j->type == 7 ? gfx_rgb(190, 36, 36) : gfx_rgb(214, 120, 20), rgb(255, 255, 255));
+            w = text_w(f_small, msg) + 28;
+            if (g_nbtn < 64) { btn_t b = { B_TRAFFIC, W - 150 - w / 2, 12, w, 36 }; g_btn[g_nbtn++] = b; }
+            break;
+        }
+    }
     if (g_req_busy && !(g_guiding && g_guide.snap.lateral > 50))
         pill(W / 2, H - 92, "Calculating the route...", C_CARD, rgb(255, 255, 255));
     else if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0)
@@ -603,9 +675,9 @@ static void draw_map_screen(void)
 
 static void draw_menu(void)
 {
-    static const int ids[10] = { M_DEST, M_STOP, M_OVERVIEW, M_STEPS, M_REPEAT, M_VOICE, M_NIGHT, M_HEAD, M_BACK, M_EXIT };
+    static const int ids[10] = { M_DEST, M_STOP, M_OVERVIEW, M_STEPS, M_REPEAT, M_SAVED, M_NIGHT, M_HEAD, M_BACK, M_EXIT };
     const char *label[10] = { "Enter destination", "Stop guidance", "Route overview", "Instructions", "Repeat instruction",
-                              cfg.voice ? "Voice: on" : "Voice: off",
+                              "Saved places",
                               cfg.night == 2 ? "Colours: automatic" : cfg.night ? "Colours: night" : "Colours: day",
                               cfg.heading_up ? "Map: heading up" : "Map: north up", "Back to the map", "Exit" };
     fill(0, 0, W, H, rgb(12, 14, 18));
@@ -680,6 +752,32 @@ static void draw_keys(void)
     if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0) pill(W / 2, 8, g_toast, gfx_rgb(120, 40, 40), rgb(255, 255, 255));
 }
 
+/* favourites and recent destinations: a tap on the name navigates there, a
+ * tap on the star keeps the place or lets it go back to the recent ones */
+static void draw_saved(void)
+{
+    int n = saved_count(), per = 5, pages = (n + per - 1) / per;
+    fill(0, 0, W, H, rgb(12, 14, 18));
+    if (g_saved_page >= pages) g_saved_page = pages ? pages - 1 : 0;
+    text(12, 0, W - 24, 30, f_bold, rgb(200, 210, 222), "Saved places", DT_VCENTER);
+    if (!n) text(12, 60, W - 24, 60, f_med, rgb(150, 158, 170), "Places you navigate to appear here.", DT_CENTER | DT_VCENTER);
+    for (int i = 0; i < per && g_saved_page * per + i < n; i++) {
+        const saved_t *s = saved_get(g_saved_page * per + i);
+        int y = 32 + i * 40, cx = W - 26, cy = y + 18;
+        float st[20];
+        button(SV_ROW + i, 4, y, W - 56, 37, s->name, f_small, 1);
+        button(SV_STAR + i, W - 48, y, 44, 37, "", f_small, 1);
+        for (int k = 0; k < 10; k++) {
+            float r = k & 1 ? 5.0f : 12.0f, a = (float) (k * 36 - 90) * 3.14159265f / 180.0f;
+            st[2 * k] = cx + r * (float) cos(a); st[2 * k + 1] = cy + r * (float) sin(a);
+        }
+        gfx_poly(st, 10, s->fav ? gfx_rgb(255, 204, 60) : gfx_rgb(92, 98, 110), 32);
+    }
+    button(SV_BACK, 4, H - 34, 110, 32, "Back", f_small, 1);
+    button(SV_PREV, W - 232, H - 34, 110, 32, "Previous", f_small, g_saved_page > 0);
+    button(SV_NEXT, W - 116, H - 34, 110, 32, "Next", f_small, g_saved_page + 1 < pages);
+}
+
 static void draw_results(void)
 {
     fill(0, 0, W, H, rgb(12, 14, 18));
@@ -697,6 +795,7 @@ static void render(void)
     case SCR_MENU: draw_menu(); break;
     case SCR_KEYS: draw_keys(); break;
     case SCR_RESULTS: draw_results(); break;
+    case SCR_SAVED: draw_saved(); break;
     case SCR_STEPS: draw_steps(); break;
     default: draw_map_screen(); break;
     }
@@ -804,7 +903,11 @@ static void on_route(int id, rres_t *res)
         g_guiding = 1; g_arrived_at = 0;
         v_follow = 1; v_userzoom = 0; g_pin = 0;
         g_screen = SCR_MAP;
+        g_njams = traffic_on_route(g_route, g_jams, 6);
+        traffic_active = 1;
+        traffic_refresh();
         if (!res->reroute) {
+            if (g_dest.have_ll && strcmp(g_dest.name, "Point on the map")) saved_visit(g_dest.lat, g_dest.lon, g_dest.name);
             voice_say_clip("calculated");
             toast("%s: %d km", g_route->dname[0] ? g_route->dname : "Destination", (int) (g_route->dist / 1000 + 0.5f));
         }
@@ -1010,7 +1113,35 @@ static void click(int id)
         request_route(&d, 0);
         return;
     }
+    if (id >= SV_ROW && id < SV_ROW + 5) {
+        const saved_t *s = saved_get(g_saved_page * 5 + id - SV_ROW);
+        dest_t d;
+        if (!s) return;
+        memset(&d, 0, sizeof d);
+        d.have_ll = 1; d.lat = s->lat; d.lon = s->lon;
+        strncpy(d.name, s->name, sizeof d.name - 1);
+        g_screen = SCR_MAP;
+        request_route(&d, 0);
+        return;
+    }
+    if (id >= SV_STAR && id < SV_STAR + 5) { saved_toggle(g_saved_page * 5 + id - SV_STAR); return; }
     switch (id) {
+    case B_TRAFFIC:
+        for (int i = 0; i < g_njams; i++)
+            if (g_jams[i].progress - g_guide.snap.progress >= -300) {
+                toast("%s: %s. %s", g_jams[i].road, g_jams[i].what, g_jams[i].where);
+                break;
+            }
+        break;
+    case B_MUTE:
+        cfg.voice = !cfg.voice;
+        toast(cfg.voice ? "Voice on" : "Voice off");
+        saved_store();
+        break;
+    case M_SAVED: g_saved_page = 0; g_screen = SCR_SAVED; break;
+    case SV_PREV: if (g_saved_page) g_saved_page--; break;
+    case SV_NEXT: g_saved_page++; break;
+    case SV_BACK: g_screen = SCR_MENU; break;
     case B_MENU: g_screen = SCR_MENU; break;
     case B_ZIN: if (v_zoom < cfg.max_zoom) v_zoom++; v_userzoom = 1; break;
     case B_ZOUT: if (v_zoom > cfg.min_zoom) v_zoom--; v_userzoom = 1; break;
@@ -1081,6 +1212,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND: return 1;
     case WM_TIMER:
         if (wp == 2) { sugg_ask(); return 0; }
+        traffic_active = g_guiding;
+        if (!g_guiding) g_njams = 0;
         if (++g_ticks % 20 == 1) update_night();
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -1105,6 +1238,15 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             else { memcpy(g_places, pl, sizeof g_places); g_nplaces = (int) wp; }
         }
         free(pl);
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_APP_TRAFFIC: {
+        int before = g_njams;
+        g_njams = g_guiding ? traffic_on_route(g_route, g_jams, 6) : 0;
+        if (g_njams) nlog("traffic: %d on the route, the first is %s %s, +%d min, %.1f km along it", g_njams, g_jams[0].road,
+                          g_jams[0].what, g_jams[0].delay_min, g_jams[0].progress / 1000);
+        if (g_njams > before) toast("Traffic on your route: %s %s", g_jams[0].road, g_jams[0].what);
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
@@ -1188,6 +1330,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     if (other) { SetForegroundWindow(other); return 0; }
 
     cfg_load();
+    saved_load();
     nlog("navclient " NAV_VERSION " starting");
     W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN);
     if (W > 800 || W < 240) { W = 480; H = 272; }
@@ -1231,6 +1374,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     net_init();
     link_init();
     tiles_init(g_wnd);
+    traffic_init(g_wnd);
     voice_init();
     gps_init(g_wnd);
     httpd_init(g_wnd);

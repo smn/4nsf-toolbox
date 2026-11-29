@@ -18,6 +18,7 @@
 #define STBI_NO_THREAD_LOCALS
 #define STBI_ASSERT(x) ((void) 0)
 #include "stb_image.h"
+#include "vmap.h"
 
 typedef struct { int z, x, y, used; DWORD stamp; uint16_t *px; } mtile_t;
 typedef struct { int z, x, y, prefetch; } req_t;
@@ -262,6 +263,26 @@ static DWORD WINAPI worker(LPVOID arg)
         LeaveCriticalSection(&g_lock);
         if (have) goto done;
 
+        /* the offline map first: drawn here, no file and no network involved */
+        if (vmap_covers(r.z, r.x, r.y)) {
+            int night_now = g_night;
+            DWORD t0 = GetTickCount();
+            static LONG drawn, ms;
+            if (r.prefetch) goto done;
+            if (vmap_render(r.z, r.x, r.y, scratch, night_now) && night_now == g_night) {
+                EnterCriticalSection(&g_lock);
+                mem_store(r.z, r.x, r.y, scratch, TILE);
+                LeaveCriticalSection(&g_lock);
+                ok = 1;
+                InterlockedExchangeAdd(&ms, (LONG) (GetTickCount() - t0));
+                if (InterlockedIncrement(&drawn) % 50 == 0) {
+                    nlog("map: 50 tiles drawn from the offline map, %ld ms each on average (last at zoom %d)", ms / 50, r.z);
+                    InterlockedExchange(&ms, 0);
+                }
+            }
+            goto done;
+        }
+
         night_style = g_night && cfg.tile_url_night[0];
         recolour = g_night && !cfg.tile_url_night[0];
         /* double size: the tile shown at zoom z is a quarter of the source tile at z - 1 */
@@ -330,6 +351,10 @@ done:
 
 void tiles_init(HWND notify)
 {
+    if (cfg.map_file[0]) {
+        if (vmap_open(cfg.map_file)) nlog("map: offline map %s, zoom %d and up, %d place names", cfg.map_file, vmap_min_zoom(), vmap_place_count());
+        else nlog("map: cannot open the offline map %s", cfg.map_file);
+    }
     g_notify = notify;
     InitializeCriticalSection(&g_lock);
     g_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
