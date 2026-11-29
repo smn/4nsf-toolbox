@@ -5,6 +5,9 @@
 #   Emulator/start-vw.sh --save vw      ...then save a VM snapshot named "vw"
 #   Emulator/start-vw.sh --resume vw    resume that snapshot instead of booting (a few seconds)
 #   Emulator/start-vw.sh --gps          also run tools/nmea.py on COM1:
+#   Emulator/start-vw.sh --nav          also start the serial tunnel and the navigation
+#                                       client (Devkit/navclient); its phone interface is
+#                                       then on http://127.0.0.1:8080/
 #
 # Afterwards: Devkit/deploy.py talks to the agent (COM2: = 127.0.0.1:5556),
 # VNC is on 127.0.0.1:5901, the kernel log is work/serial.log. Snapshots live
@@ -16,12 +19,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${WORK:-$HERE/work}"
 PY="${PYTHON:-python3}"
 export OUT="$WORK/shots"; mkdir -p "$OUT"     # where tools/vnc.py puts screenshots
-save="" resume="" gps=0
+save="" resume="" gps=0 nav=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --save) save="$2"; shift ;;
     --resume) resume="$2"; shift ;;
     --gps) gps=1 ;;
+    --nav) nav=1 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -83,6 +87,17 @@ if "$PY" "$HERE/../Devkit/deploy.py" --timeout 10 ping >/dev/null 2>&1; then
   echo ">> agent answers on 127.0.0.1:5556"
 else
   echo ">> agent not answering yet on 5556 (Devkit built? see work/serial.log)"
+fi
+if [ "$nav" = 1 ]; then
+  pkill -f "Devkit/tunnel.py" 2>/dev/null || true
+  nohup "$PY" -u "$HERE/../Devkit/tunnel.py" --forward 8080:8080 > "$WORK/tunnel.out" 2>&1 &
+  sleep 1
+  "$PY" "$HERE/../Devkit/deploy.py" run '\My Flash Disk\dev\sertun.exe' >/dev/null || true
+  sleep 2
+  "$PY" "$HERE/../Devkit/deploy.py" run '\My Flash Disk\Apps\NavClient\navclient.exe' >/dev/null \
+    && echo ">> navigation client started; send destinations to http://127.0.0.1:8080/ (log: work/tunnel.out)" \
+    || echo ">> navigation client not on the disk (make -C Devkit navclient, then build-navigon.sh)"
+  sleep 10
 fi
 if [ -n "$save" ]; then
   echo ">> saving snapshot '$save'"

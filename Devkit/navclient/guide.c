@@ -218,6 +218,12 @@ int guide_update(guide_t *g, double lat, double lon, float v, utter_t *u)
     g->off_count = 0;
 
     if (g->arrived) return flags;
+    /* at the destination, whatever the last steps looked like */
+    if (g->remain_m <= 30.0f) {
+        add(u, "arrive");
+        g->arrived = 1;
+        return flags | G_SPEAK | G_ARRIVED;
+    }
     if (g->next < 0) return flags;
     const step_t *n = &r->steps[g->next];
     uint8_t *said = &g->said[g->next];
@@ -232,16 +238,13 @@ int guide_update(guide_t *g, double lat, double lon, float v, utter_t *u)
     int n2 = next_spoken(r, g->next);
     int chain = n2 >= 0 && r->steps[n2].at - n->at < 150.0f && n->type != M_ARRIVE;
 
-    if (n->type == M_ARRIVE && d <= 30.0f) {
-        add(u, "arrive");
-        g->arrived = 1;
-        *said |= S_NEAR | S_MID | S_FAR;
-        return flags | G_SPEAK | G_ARRIVED;
-    }
     if (!(*said & S_NEAR) && d <= near_d && n->type != M_ARRIVE) {
         add(u, "now");
         add_manoeuvre(u, n, 1);
-        if (chain) { add(u, "then"); add_manoeuvre(u, &r->steps[n2], 0); }
+        if (chain) {
+            add(u, "then"); add_manoeuvre(u, &r->steps[n2], 0);
+            g->said[n2] |= S_MID | S_FAR | S_FOLLOW;        /* announced here; only its "now" remains */
+        }
         *said |= S_NEAR | S_MID | S_FAR | S_FOLLOW;
         return flags | G_SPEAK;
     }

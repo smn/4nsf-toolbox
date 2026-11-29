@@ -32,7 +32,7 @@ void nlog(const char *fmt, ...)
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     buf[sizeof buf - 1] = 0;
-    wsprintfW(w, L"NAV: %hs", buf);
+    wsprintfW(w, L"NAV: [%lu] %hs", GetTickCount() / 100 % 100000, buf);
     OutputDebugStringW(w);
     EnterCriticalSection(&g_loglock);
     if (g_log && g_loglines < 20000) {
@@ -77,7 +77,7 @@ void cfg_load(void)
     cfg.appcom_port = 27110;
     cfg.home_lat = 52.4227; cfg.home_lon = 10.7865;
     cfg.zoom = 15; cfg.min_zoom = 3; cfg.max_zoom = 18;
-    cfg.heading_up = 1; cfg.voice = 1; cfg.night = 0; cfg.precision = 6; cfg.mem_tiles = 40;
+    cfg.heading_up = 1; cfg.voice = 1; cfg.night = 0; cfg.precision = 6; cfg.mem_tiles = 40; cfg.net_timeout = 30;
 
     wsprintfW(path, L"%snavclient.ini", cfg.dir);
     f = _wfopen(path, L"r");
@@ -114,6 +114,8 @@ void cfg_load(void)
         else if (!strcmp(line, "heading_up")) cfg.heading_up = atoi(v);
         else if (!strcmp(line, "voice")) cfg.voice = atoi(v);
         else if (!strcmp(line, "voice_dump")) cfg.voice_dump = atoi(v);
+        else if (!strcmp(line, "net_debug")) cfg.net_debug = atoi(v);
+        else if (!strcmp(line, "net_timeout")) cfg.net_timeout = atoi(v);
         else if (!strcmp(line, "night")) cfg.night = atoi(v);
         else if (!strcmp(line, "polyline_precision")) cfg.precision = atoi(v);
         else if (!strcmp(line, "mem_tiles")) cfg.mem_tiles = atoi(v);

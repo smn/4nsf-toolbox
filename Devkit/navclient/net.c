@@ -179,7 +179,7 @@ static SOCKET tcp_connect(const char *host, int port)
 {
     struct sockaddr_in sa;
     SOCKET s;
-    DWORD to = 25000;
+    DWORD to = (DWORD) cfg.net_timeout * 1000;
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
     sa.sin_port = htons((u_short) port);
@@ -397,6 +397,8 @@ int http_get(const char *url, http_resp_t *r)
             break;
         }
         rc = exchange(c, host, path, r, &keep);
+        if (cfg.net_debug || rc != 0)
+            nlog("net: %s%.40s -> rc %d status %d len %d keep %d reused %d", host, path, rc, r->status, r->len, keep, reused);
         conn_release(c, rc == 0 && keep);
         if (rc == 0) {
             InterlockedExchange(&net_fail_streak, 0);

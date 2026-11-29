@@ -24,7 +24,7 @@ static uint16_t *g_map;                 /* MS x MS north-up map for the rotated 
 static int MS;
 static HFONT f_small, f_med, f_big;
 
-enum { SCR_MAP, SCR_MENU, SCR_KEYS, SCR_RESULTS };
+enum { SCR_MAP, SCR_MENU, SCR_KEYS, SCR_RESULTS, SCR_STEPS };
 static int g_screen = SCR_MAP;
 
 /* view */
@@ -53,7 +53,7 @@ static DWORD g_toast_until;
 static int g_pin;
 static uint32_t pin_wx, pin_wy;
 static wchar_t g_text[100];             /* keyboard input */
-static int g_keys_sym;
+static int g_keys_sym, g_steps_page;
 static place_t g_places[5];
 static int g_nplaces;
 
@@ -64,7 +64,8 @@ static int g_drag, g_panned, g_down_x, g_down_y;
 static uint32_t g_drag_wx, g_drag_wy;
 
 enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN,
-       M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT,
+       M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT, M_OVERVIEW, M_STEPS,
+       S_PREV = 40, S_NEXT, S_BACK,
        K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310 };
 
 /* ---- small helpers ----------------------------------------------------------- */
@@ -145,6 +146,29 @@ static void set_view_frame(void)
     g_ay = (v_follow && g_guiding) ? H * 62 / 100 : H / 2;
     g_cos = (int) (cos(v_rot * PI / 180.0) * 65536.0);
     g_sin = (int) (sin(v_rot * PI / 180.0) * 65536.0);
+}
+
+/* show the whole route, north-up */
+static void fit_route(void)
+{
+    const route_t *r = g_route;
+    uint32_t x0, x1, y0, y1;
+    int z;
+    if (!r) return;
+    x0 = x1 = r->wx[0]; y0 = y1 = r->wy[0];
+    for (int i = 1; i < r->npts; i++) {
+        if (r->wx[i] < x0) x0 = r->wx[i];
+        if (r->wx[i] > x1) x1 = r->wx[i];
+        if (r->wy[i] < y0) y0 = r->wy[i];
+        if (r->wy[i] > y1) y1 = r->wy[i];
+    }
+    for (z = cfg.max_zoom; z > cfg.min_zoom; z--) {
+        int sh = WORLD_BITS - 8 - z;
+        if ((int) ((x1 - x0) >> sh) < W - 90 && (int) ((y1 - y0) >> sh) < H - 120) break;
+    }
+    v_zoom = z; v_userzoom = 1; v_follow = 0;
+    v_wx = x0 + (x1 - x0) / 2;
+    v_wy = y0 + (y1 - y0) / 2 - ((uint32_t) 12 << (WORLD_BITS - 8 - z));   /* a little lower: the panel covers the top */
 }
 
 /* north-up tiles into dst so that the view position lands on (cx, cy) */
@@ -406,6 +430,10 @@ static void draw_map_screen(void)
         fill(0, 0, W, 54, rgb(20, 24, 28));
         if (off) {
             text(10, 0, W - 20, 54, f_med, rgb(255, 200, 80), g_req_busy ? "Recalculating the route..." : "Off the route", DT_VCENTER);
+        } else if (g_guide.arrived) {
+            draw_arrow(28, 26, 48, M_ARRIVE, 0, 0, rgb(255, 255, 255));
+            text(60, 0, W - 64, 30, f_big, rgb(255, 255, 255), "Arrived", DT_VCENTER);
+            text(60, 29, W - 64, 24, f_med, rgb(200, 215, 230), g_route->dname, DT_VCENTER | DT_END_ELLIPSIS);
         } else if (n) {
             char d[24], t[200];
             int chain = -1;
@@ -472,16 +500,46 @@ static void draw_map_screen(void)
 
 static void draw_menu(void)
 {
-    static const int ids[8] = { M_DEST, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT };
-    const char *label[8] = { "Enter destination", "Stop guidance", cfg.voice ? "Voice: on" : "Voice: off",
-                             cfg.night ? "Colours: night" : "Colours: day", cfg.heading_up ? "Map: heading up" : "Map: north up",
-                             "Repeat instruction", "Back to the map", "Exit" };
+    static const int ids[10] = { M_DEST, M_STOP, M_OVERVIEW, M_STEPS, M_REPEAT, M_VOICE, M_NIGHT, M_HEAD, M_BACK, M_EXIT };
+    const char *label[10] = { "Enter destination", "Stop guidance", "Route overview", "Instructions", "Repeat instruction",
+                              cfg.voice ? "Voice: on" : "Voice: off", cfg.night ? "Colours: night" : "Colours: day",
+                              cfg.heading_up ? "Map: heading up" : "Map: north up", "Back to the map", "Exit" };
     fill(0, 0, W, H, rgb(12, 14, 18));
-    text(10, 0, W - 20, 36, f_med, rgb(200, 215, 230), "Navigation  " NAV_VERSION, DT_VCENTER);
-    for (int i = 0; i < 8; i++) {
-        int enabled = (ids[i] != M_STOP && ids[i] != M_REPEAT) || g_guiding;
-        button(ids[i], 6 + (i % 2) * (W / 2), 40 + (i / 2) * 57, W / 2 - 12, 52, label[i], f_med, enabled);
+    text(10, 0, W - 20, 30, f_med, rgb(200, 215, 230), "Navigation  " NAV_VERSION, DT_VCENTER);
+    for (int i = 0; i < 10; i++) {
+        int needs_route = ids[i] == M_STOP || ids[i] == M_REPEAT || ids[i] == M_OVERVIEW || ids[i] == M_STEPS;
+        button(ids[i], 6 + (i % 2) * (W / 2), 32 + (i / 2) * 48, W / 2 - 12, 44, label[i], f_med, !needs_route || g_guiding);
     }
+}
+
+/* the manoeuvres of the route as a list */
+static void draw_steps(void)
+{
+    const route_t *r = g_route;
+    int shown = 0, idx = 0, per = 5;
+    char buf[260], d[24];
+    fill(0, 0, W, H, rgb(12, 14, 18));
+    if (!r) { g_screen = SCR_MAP; return; }
+    fmt_dist(r->dist, d, sizeof d);
+    snprintf(buf, sizeof buf, "%s   %s   %d:%02d h", r->dname[0] ? r->dname : "Route", d, (int) r->dur / 3600, ((int) r->dur / 60) % 60);
+    text(8, 0, W - 16, 28, f_med, rgb(200, 215, 230), buf, DT_VCENTER | DT_END_ELLIPSIS);
+    for (int i = 1; i < r->nsteps; i++) {
+        const step_t *st = &r->steps[i];
+        if (!step_spoken(st)) continue;
+        if (idx++ < g_steps_page * per) continue;
+        if (shown == per) { shown++; break; }
+        int y = 30 + shown * 41;
+        fill(4, y, W - 8, 39, rgb(28, 32, 38));
+        draw_arrow(26, y + 19, 34, st->type, st->mod, st->exit, rgb(255, 255, 255));
+        fmt_dist(st->at, d, sizeof d);
+        text(52, y, 78, 39, f_med, rgb(255, 255, 255), d, DT_VCENTER);
+        step_text(st, buf, sizeof buf);
+        text(132, y, W - 140, 39, f_small, rgb(200, 215, 230), buf, DT_VCENTER | DT_END_ELLIPSIS);
+        shown++;
+    }
+    button(S_BACK, 4, H - 34, 110, 32, "Back", f_small, 1);
+    button(S_PREV, W - 232, H - 34, 110, 32, "Previous", f_small, g_steps_page > 0);
+    button(S_NEXT, W - 116, H - 34, 110, 32, "Next", f_small, shown > per);
 }
 
 static const char *const k_rows[2][3] = { { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM,." }, { "1234567890", "-/:;()&@\"", "'?!+*#%=_" } };
@@ -528,6 +586,7 @@ static void render(void)
     case SCR_MENU: draw_menu(); break;
     case SCR_KEYS: draw_keys(); break;
     case SCR_RESULTS: draw_results(); break;
+    case SCR_STEPS: draw_steps(); break;
     default: draw_map_screen(); break;
     }
 }
@@ -702,7 +761,7 @@ static void on_gps(void)
         if (g_arrived_at && GetTickCount() - g_arrived_at > 20000) stop_guidance();
         if (g_guiding) {
             /* on the route the car is drawn on the road, pointing along it */
-            if (g_guide.snap.lateral < 30 && g_guide.snap.seg >= 0 && g_gps.speed > 1.0f) p_heading = g_guide.snap.bearing;
+            if (g_guide.snap.lateral < 30 && g_guide.snap.seg >= 0) p_heading = g_guide.snap.bearing;
             if (!v_userzoom) {
                 int z = auto_zoom();
                 if (z == v_zoom) v_zoom_votes = 0;
@@ -732,6 +791,20 @@ void app_status_json(char *out, int len)
              g_guiding ? "true" : "false", dname, g_guiding ? (int) g_guide.remain_m : 0, g_guiding ? (int) g_guide.remain_s : 0,
              next, g_guiding ? (int) g_guide.to_next : 0, g_guiding ? (int) g_guide.snap.lateral : 0,
              v_zoom, q, net, disk, (long) net_fail_streak);
+}
+
+void app_steps_text(char *out, int len)
+{
+    const route_t *r = g_route;
+    int o = 0;
+    out[0] = 0;
+    if (!r) { snprintf(out, len, "no route\n"); return; }
+    o += snprintf(out + o, len - o, "%s: %.1f km, %d min\n", r->dname[0] ? r->dname : "Route", r->dist / 1000, (int) (r->dur / 60 + 0.5f));
+    for (int i = 0; i < r->nsteps && o < len - 300; i++) {
+        char t[220];
+        step_text(&r->steps[i], t, sizeof t);
+        o += snprintf(out + o, len - o, "%7.1f km  %s%s\n", r->steps[i].at / 1000, t, step_spoken(&r->steps[i]) ? "" : "  (not announced)");
+    }
 }
 
 /* ---- input ------------------------------------------------------------------- */
@@ -784,6 +857,11 @@ static void click(int id)
     case M_HEAD: cfg.heading_up = !cfg.heading_up; break;
     case M_REPEAT: if (g_last_utter.nclips) voice_say(&g_last_utter); g_screen = SCR_MAP; break;
     case M_BACK: g_screen = SCR_MAP; break;
+    case M_OVERVIEW: fit_route(); g_screen = SCR_MAP; break;
+    case M_STEPS: g_steps_page = 0; g_screen = SCR_STEPS; break;
+    case S_PREV: if (g_steps_page) g_steps_page--; break;
+    case S_NEXT: g_steps_page++; break;
+    case S_BACK: g_screen = SCR_MAP; break;
     case M_EXIT: PostMessageW(g_wnd, WM_CLOSE, 0, 0); break;
     case K_BKSP: { int n = (int) wcslen(g_text); if (n) g_text[n - 1] = 0; break; }
     case K_SPACE: { int n = (int) wcslen(g_text); if (n && n < 90) { g_text[n] = L' '; g_text[n + 1] = 0; } break; }

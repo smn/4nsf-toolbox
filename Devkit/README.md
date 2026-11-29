@@ -10,11 +10,12 @@ Everything needed to compile, deploy and run C/C++ programs for the device
 | `Makefile` | Builds the samples and the agent into `bin/` with the right flags |
 | `samples/hello/` | `hello.c` (plain Win32 CE) and `hellocpp.cpp` (libstdc++, exceptions) |
 | `agent/ceagent.c` | In-guest deploy agent: file transfer, directory listing and process start over a serial port or TCP |
-| `drivers/pl011poll/` | `pl011poll.dll`, a polled PL011 UART stream driver (kernel mode, loaded at run time), and `addport.exe`, which registers it as `COM2:`/`COM3:` in the emulator so GPS, the agent and a third channel each get a port |
+| `drivers/pl011poll/` | `pl011poll.dll`, a polled PL011 UART stream driver (kernel mode, loaded at run time), and `addport.exe`, which registers it as `COM2:`/`COM3:` in the emulator and moves `COM1:` onto it, so GPS, the agent and a third channel each get a port |
 | `deploy.py` | Host side of the agent: `put`, `get`, `ls`, `rm`, `mkdir`, `run`, `kill`, `push --run` |
 | `lib/` | mbedTLS 3.6 for CE: `fetch-mbedtls.sh` (sources + Mozilla CA bundle, not committed), `mbedtls_config_ce.h`, the platform glue `mbedtls_ce.c`, `pem2c.py` |
-| `samples/https_get/` | `https_get.exe`: fetches a URL over TLS 1.2 with certificate verification, through winsock or an HTTP CONNECT proxy |
-| `tunnel/` + `tunnel.py` | TCP over the emulator's third UART: `sertun.exe` is a CONNECT proxy on `127.0.0.1:8443` in the guest, `tunnel.py` opens the real connections on the host |
+| `samples/https_get/` | `https_get.exe`: fetches a URL over TLS 1.2 or 1.3 with certificate verification, through winsock or an HTTP CONNECT proxy |
+| `tunnel/` + `tunnel.py` | TCP over the emulator's third UART: `sertun.exe` is a CONNECT proxy on `127.0.0.1:8443` in the guest, `tunnel.py` opens the real connections on the host and can forward host ports into the guest |
+| `navclient/` | [Online turn-by-turn navigation](navclient/README.md) without a server: raster map, routing, guidance, voice, destinations from the phone |
 | `tools/` | AppCom probes: `acspy.exe` (UDP proxy with hex dump), `acsend.exe` (send one AppCom message), `acdecode.py` (decode a capture), `pskill.exe` (kill a process by window class) |
 
 ## Toolchain
@@ -108,15 +109,21 @@ transport-agnostic, so a Bluetooth SPP channel can carry it later.
 The device's own TLS (`schannel`/WinInet on CE 6) stops at TLS 1.0, which
 no public API accepts any more. The fix is to carry a TLS library in the
 app, and mbedTLS compiles for this platform unchanged: `lib/` holds a
-client-only configuration (TLS 1.2, ECDHE-RSA/ECDSA, RSA, AES-GCM/CBC,
-SHA-2, X.509 with SNI and ALPN; no file system, sockets, PSA or server
-code) and 40 lines of glue (`CeGenRandom` as the entropy source, `gmtime`,
-`GetTickCount`, a volatile-loop `zeroize`). `make mbedtls` fetches the
-pinned release, compiles `library/*.c` with CeGCC into
-`bin/libmbedtls_ce.a` (430 KB, ARM `umlal` bignum asm on) and `make
+client-only configuration (TLS 1.2 and 1.3, ECDHE-RSA/ECDSA, RSA and
+RSA-PSS, AES-GCM/CBC, ChaCha20-Poly1305, SHA-2, X.509 with SNI and ALPN; no
+file system, sockets or server code) and a page of glue in `mbedtls_ce.c`
+(`CeGenRandom` as the entropy source, `gmtime`, `GetTickCount`, a
+volatile-loop `zeroize`, critical sections as mutexes). `make mbedtls`
+fetches the pinned release, compiles `library/*.c` with CeGCC into
+`bin/libmbedtls_ce.a` (600 KB, ARM `umlal` bignum asm on) and `make
 https_get` links the sample with the Mozilla root set from `cacert.pem`
 turned into a C array by `pem2c.py` (118 roots, 178 KB; `https_get.exe` is
-457 KB in total).
+560 KB in total).
+
+TLS 1.3 is not optional any more: some services have dropped 1.2 (the
+public OSRM router is one), and a 1.3 server with an RSA certificate signs
+with RSA-PSS, so both are on. 1.3 pulls in mbedTLS's PSA crypto core, which
+is why `mbedtls_ce_init()` must be called once before anything else.
 
 ```sh
 cd Devkit
@@ -129,40 +136,44 @@ Using it in your own code: include `lib/mbedtls/include`, define
 Windows), hand `send`/`recv` to `mbedtls_ssl_set_bio`, give the parsed
 `ca_bundle_pem` to `mbedtls_ssl_conf_ca_chain` and set the host name with
 `mbedtls_ssl_set_hostname`; `samples/https_get/https_get.c` is the complete
-pattern in 400 lines. Adding TLS 1.3 means enabling `MBEDTLS_PSA_CRYPTO_C`
-in the config; it is not needed, every server still speaks 1.2.
+pattern in 400 lines; `navclient/net.c` is the same with keep-alive
+connections shared between threads.
 
 Testing it in the emulator, which has no network card: `sertun.exe` runs in
 the guest and turns `COM3:` into an HTTP CONNECT proxy on
 `127.0.0.1:8443`; `tunnel.py` sits on the other end of that UART
 (`127.0.0.1:5557`) and opens the real TCP connections, directly or through
 the proxy in `$HTTPS_PROXY`. Any program that can use a proxy gets the
-internet this way.
+internet this way. Up to eight connections share the line, and
+`tunnel.py --forward 8080:8080` goes the other way: a port on the host
+that reaches a server listening in the guest.
 
 ```sh
 Emulator/start-vw.sh --resume vw                            # or a fresh boot
 python3 Devkit/tunnel.py &                                  # host end of COM3:
-python3 Devkit/deploy.py run "\My Flash Disk\dev\sertun.exe"   # guest end (COM3: 8443)
-python3 Devkit/deploy.py run "\My Flash Disk\dev\https_get.exe" --wait 60 -- \
+python3 Devkit/deploy.py run "\\My Flash Disk\\dev\\sertun.exe"   # guest end (COM3: 8443)
+python3 Devkit/deploy.py run "\\My Flash Disk\\dev\\https_get.exe" --wait 60 -- \\
     https://www.howsmyssl.com/a/check --proxy 127.0.0.1:8443 --quiet
-python3 Devkit/deploy.py get "\My Flash Disk\dev\https_get.log" https_get.log
-python3 Devkit/deploy.py get "\My Flash Disk\dev\https_get.out" check.json
+python3 Devkit/deploy.py get "\\My Flash Disk\\dev\\https_get.log" https_get.log
+python3 Devkit/deploy.py get "\\My Flash Disk\\dev\\https_get.out" check.json
 ```
 
 Results from the emulator (Compact 7, Cortex-A15 emulated by TCG):
 
-| Site | Chain | Negotiated | Handshake | Verify |
-|---|---|---|---|---|
-| www.howsmyssl.com | Let's Encrypt, RSA 2048 | TLS 1.2, ECDHE-RSA-AES128-GCM-SHA256 | 0.35 s | trusted |
-| www.google.com | Google Trust Services, ECDSA P-256 | TLS 1.2, ECDHE-ECDSA-AES128-GCM-SHA256 | 3.5 s | trusted |
-| curl.se (200 KB file) | Let's Encrypt, RSA 2048 | TLS 1.2, ECDHE-RSA-AES128-GCM-SHA256 | 0.43 s | trusted |
+| Site | Chain | Negotiated |
+|---|---|---|
+| www.howsmyssl.com | Let's Encrypt, RSA | TLS 1.3, CHACHA20-POLY1305-SHA256 |
+| router.project-osrm.org (1.3 only) | Let's Encrypt, ECDSA P-384 | TLS 1.3, AES-256-GCM-SHA384 |
+| nominatim.openstreetmap.org | RSA, PSS signature | TLS 1.3, CHACHA20-POLY1305-SHA256 |
+| tile.openstreetmap.org | | TLS 1.3, CHACHA20-POLY1305-SHA256 |
+| api.mapbox.com, api.tomtom.com | | TLS 1.3 |
+| www.google.com (with the 1.2-only build) | Google Trust Services, ECDSA P-256 | TLS 1.2, ECDHE-ECDSA-AES128-GCM |
 
-howsmyssl's report for the client: TLS 1.2, ephemeral keys, no insecure
-suites, rating "Improvable" (which it gives to anything without 1.3).
-Loading the 118 roots takes 90 ms; the 200 KB download took 14 s, which is
-the polled UART, not TLS. The ECDSA handshake is slower because every
-P-256 verification runs in software bignum; on the device's 400 MHz
-ARM1176 expect the same order of magnitude, so keep connections open
+All chains verified against the built-in roots. A handshake takes 0.25 to
+0.45 s of host time here; guest-side timings are not trustworthy because
+this image's clock leaps ahead under QEMU (see the emulator README), which
+is also why the earlier figures of several seconds for ECDSA were wrong.
+Expect more on the device's 400 MHz ARM1176, so keep connections open
 (HTTP keep-alive) rather than handshaking per request. The sample writes
 `https_get.log` next to itself with the chain, timings and any verify
 failure, and shows the result in a MessageBox unless `--quiet`.
@@ -179,6 +190,17 @@ On the device the same binary talks to the real network: the Bluetooth
 tether to the phone (the DUN/PPP link `ConConf.ini` dials) gives the
 Navigon an IP address, and `https_get.exe https://...` with no `--proxy`
 goes straight out through winsock.
+
+## Navigation client
+
+`make navclient` builds `bin/NavClient/`, an app folder for the device's
+`Apps` directory: a map from raster tiles, routes from an OSRM or Mapbox
+compatible service, turn-by-turn guidance with lanes and voice, and
+destinations typed on the screen or sent from a phone's browser. It talks
+to the services directly over TLS, with no server of your own. Everything
+about it, including what has and has not been verified, is in
+[navclient/README.md](navclient/README.md).
+
 
 ## Talking to the VW apps (AppCom)
 

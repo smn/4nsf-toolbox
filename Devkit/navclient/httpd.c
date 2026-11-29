@@ -7,6 +7,7 @@
  *   GET /nav?lat=..&lon=..    navigate to coordinates (optional &name=..)
  *   GET /stop                 end guidance
  *   GET /status               JSON: position, route, next manoeuvre
+ *   GET /steps                the instructions of the current route as text
  *
  * An iOS Shortcut needs one "Get contents of URL" action on /nav.
  */
@@ -73,7 +74,7 @@ static void handle(SOCKET c)
 {
     char req[2048], *path, *query, *sp;
     int got = 0, n;
-    DWORD to = 5000;
+    DWORD to = (DWORD) cfg.net_timeout * 1000;
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *) &to, sizeof to);
     req[0] = 0;
     while (!strstr(req, "\r\n\r\n") && got < (int) sizeof req - 1) {
@@ -95,6 +96,11 @@ static void handle(SOCKET c)
         char js[900];
         app_status_json(js, sizeof js);
         reply(c, 200, "application/json", js);
+    } else if (!strcmp(path, "/steps")) {
+        char *txt = malloc(16384);
+        app_steps_text(txt, 16384);
+        reply(c, 200, "text/plain", txt);
+        free(txt);
     } else if (!strcmp(path, "/stop")) {
         PostMessageW(g_notify, WM_APP_STOP, 0, 0);
         reply(c, 200, "text/plain", "Guidance stopped.\n");

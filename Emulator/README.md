@@ -35,6 +35,8 @@ Emulator/run-emulator.sh --headless      # same, VNC on 127.0.0.1:5901
 
 Emulator/build-navigon.sh                # ~1 min after the 3.5 GB download
 Emulator/run-emulator.sh --navigon       # VM with the whole \My Flash Disk tree
+Emulator/start-vw.sh --gps               # headless: boot, start the VW apps and the deploy agent
+Emulator/start-vw.sh --nav               # ...and the online navigation client (Devkit/navclient)
 ```
 
 `run-emulator.sh` downloads the prebuilt Compact 7 image from
@@ -239,12 +241,28 @@ they are stored pre-relocated without fixups.
 QEMU's vexpress board has four UARTs; the image registers UART1 as `COM1:`.
 `run-emulator.sh` puts UART1..3 on TCP 127.0.0.1:5555/5556/5557, and the
 Devkit's `addport.exe` (run by `launch-all`) adds `COM2:` and `COM3:` with a
-small polled PL011 driver built from `Devkit/drivers/pl011poll`. Current
-use: `COM1:` GPS (`tools/nmea.py`), `COM2:` the deploy agent
-(`Devkit/deploy.py`), `COM3:` the TCP tunnel (`Devkit/tunnel.py` on the
-host, `sertun.exe` in the guest) that gives the NIC-less guest an internet
-connection through an HTTP CONNECT proxy on `127.0.0.1:8443`; see "HTTPS
-with mbedTLS" in the Devkit README.
+small polled PL011 driver built from `Devkit/drivers/pl011poll`, and moves
+`COM1:` onto the same driver. Current use: `COM1:` GPS (`tools/nmea.py`),
+`COM2:` the deploy agent (`Devkit/deploy.py`), `COM3:` the TCP tunnel
+(`Devkit/tunnel.py` on the host, `sertun.exe` in the guest) that gives the
+NIC-less guest an internet connection through an HTTP CONNECT proxy on
+`127.0.0.1:8443`; see "HTTPS with mbedTLS" in the Devkit README.
+
+**The guest clock is not trustworthy.** Under QEMU this image's tick count
+leaps ahead in bursts of 1 to 30 seconds: `GetTickCount` can gain 20
+seconds in 25 real ones, so timeouts in the guest fire early and guest-side
+timings read too long. Serial receive interrupts on the image's own
+`COM1:` driver were the worst trigger, which is why `addport.exe` replaces
+it with the polled driver; smaller jumps remain. Measure durations on the
+host, and give guest programs generous timeouts in the emulator
+(`build-navigon.sh` sets `net_timeout=900` for the navigation client; the
+serial tunnel has no guest-side timeouts at all). The real device is not
+affected.
+
+`build-qemu.sh` also applies `qemu-pl011-fifo.patch`: QEMU 8.2 feeds a
+PL011 one byte per main-loop turn, which limits host-to-guest traffic to
+about 15 KB/s; with the patch the deploy agent moves about 80 KB/s. It is
+optional like the snapshot patch.
 
 ## VM snapshots
 

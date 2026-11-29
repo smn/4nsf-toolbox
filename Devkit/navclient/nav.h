@@ -22,7 +22,7 @@ typedef struct {
     int http_port, appcom_port;
     double home_lat, home_lon;
     int zoom, min_zoom, max_zoom;
-    int heading_up, voice, night, precision, mem_tiles, voice_dump;
+    int heading_up, voice, night, precision, mem_tiles, voice_dump, net_debug, net_timeout;
     char cafile[MAX_PATH];
 } config_t;
 extern config_t cfg;
@@ -77,6 +77,7 @@ typedef struct { int have_ll; double lat, lon; char query[240]; char name[96]; }
 void httpd_init(HWND notify);
 void appcom_init(HWND notify);
 void app_status_json(char *out, int len);               /* main.c */
+void app_steps_text(char *out, int len);
 
 /* ---- window messages -------------------------------------------------------- */
 #define WM_APP_TILE   (WM_APP + 1)

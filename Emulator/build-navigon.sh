@@ -208,7 +208,7 @@ if [ ! -f "$WORK/navigon-disk.img" ]; then
   # it reaches the internet through the serial tunnel's proxy
   if [ -d "$HERE/../Devkit/bin/NavClient" ]; then
     cp -r "$HERE/../Devkit/bin/NavClient" "$NAV/stage/Apps/"
-    sed -i 's|^proxy=.*|proxy=127.0.0.1:8443|' "$NAV/stage/Apps/NavClient/navclient.ini"
+    sed -i -e 's|^proxy=.*|proxy=127.0.0.1:8443|' -e 's|^net_timeout=.*|net_timeout=900|' "$NAV/stage/Apps/NavClient/navclient.ini"
   fi
   python3 -I "$HERE/mkdisk.py" "$WORK/navigon-disk.img.part" "$DISK_MB" "$NAV"/stage/* | tail -2
   mv "$WORK/navigon-disk.img.part" "$WORK/navigon-disk.img"

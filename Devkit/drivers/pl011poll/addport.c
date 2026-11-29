@@ -1,9 +1,14 @@
 /*
  * addport - register and start pl011poll.dll for the emulator's extra UARTs.
  *
- *   addport.exe              COM2: (UART2) and COM3: (UART3)
+ *   addport.exe              COM1: replaced, COM2: (UART2) and COM3: (UART3) added
  *   addport.exe 2            only COM2:
  *   addport.exe 2 AB0B0000   explicit IoBase (kernel virtual address)
+ *
+ * COM1: is replaced because the image's interrupt-driven pl011.dll makes the
+ * guest clock leap ahead under QEMU: with NMEA arriving once a second,
+ * GetTickCount gains several seconds per real second in bursts, and every
+ * timeout in the guest fires early. The polled driver has no interrupts.
  *
  * The image's own COM1: driver key (HKLM\Drivers\BuiltIn\pl011) holds the
  * virtual address of UART1; the vexpress UARTs are 0x10000 apart, so UARTn
@@ -49,11 +54,42 @@ static int addport(int index, DWORD iobase, const wchar_t *dllpath)
     return dev ? 0 : 1;
 }
 
+/* stop the driver that currently serves a device name such as "COM1:" */
+static int deactivate(const wchar_t *name)
+{
+    HKEY active, k;
+    wchar_t sub[64], msg[160];
+    DWORD i, n;
+    int done = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Drivers\\Active", 0, 0, &active) != ERROR_SUCCESS)
+        return 0;
+    for (i = 0; n = 64, RegEnumKeyExW(active, i, sub, &n, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++) {
+        wchar_t dev[32] = L"";
+        DWORD hnd = 0, type, size;
+        if (RegOpenKeyExW(active, sub, 0, 0, &k) != ERROR_SUCCESS)
+            continue;
+        size = sizeof dev;
+        RegQueryValueExW(k, L"Name", NULL, &type, (LPBYTE)dev, &size);
+        size = sizeof hnd;
+        RegQueryValueExW(k, L"Hnd", NULL, &type, (LPBYTE)&hnd, &size);
+        RegCloseKey(k);
+        if (hnd && !lstrcmpiW(dev, name)) {
+            BOOL ok = DeactivateDevice((HANDLE)hnd);
+            wsprintfW(msg, L"ADDPORT: %s (handle %08x) deactivated: %d (error %d)", name, hnd, ok, ok ? 0 : GetLastError());
+            OutputDebugStringW(msg);
+            done = ok;
+            break;
+        }
+    }
+    RegCloseKey(active);
+    return done;
+}
+
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
 {
     wchar_t dll[MAX_PATH], *slash;
     DWORD base1 = readIoBase1();
-    int first = 2, last = 3, rc = 0;
+    int first = 2, last = 3, rc = 0, noargs = !(cmdline && *cmdline);
     DWORD explicitBase = 0;
 
     /* the device manager loads kernel-mode drivers by name from \Windows,
@@ -70,6 +106,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
 
     if (cmdline && *cmdline) {
         first = last = (int)wcstoul(cmdline, NULL, 10);
+        if (first == 1)
+            deactivate(L"COM1:");
         while (*cmdline && *cmdline != L' ') cmdline++;
         while (*cmdline == L' ') cmdline++;
         if (*cmdline)
@@ -78,6 +116,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
     if (!base1 && !explicitBase) {
         MessageBoxW(NULL, L"no HKLM\\Drivers\\BuiltIn\\pl011\\IoBase and no address given", L"addport", MB_OK);
         return 2;
+    }
+    if (noargs && base1) {
+        /* no arguments: also move COM1: to the polled driver */
+        if (deactivate(L"COM1:")) {
+            Sleep(200);
+            rc |= addport(1, base1, dll);
+        } else
+            OutputDebugStringW(L"ADDPORT: COM1: left on the built-in driver");
     }
     for (; first <= last; first++)
         rc |= addport(first, explicitBase ? explicitBase : base1 + (first - 1) * 0x10000, dll);

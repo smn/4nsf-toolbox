@@ -1,5 +1,5 @@
 /*
- * https_get: fetch a URL over TLS 1.2 with mbedTLS on Windows CE.
+ * https_get: fetch a URL over TLS 1.2 or 1.3 with mbedTLS on Windows CE.
  *
  *   https_get.exe https://host[:port]/path [options]
  *     -o FILE            write the response body here (default: https_get.out
