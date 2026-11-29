@@ -74,7 +74,7 @@ $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 # bin/NavClient/ is the folder to copy into \My Flash Disk\Apps on the device
 NAV := navclient
 NAV_SRC := $(NAV)/main.c $(NAV)/util.c $(NAV)/net.c $(NAV)/tiles.c $(NAV)/gps.c $(NAV)/voice.c \
-           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
+           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/link.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
 NAV_OUT := $(BIN)/NavClient
 
 navclient:

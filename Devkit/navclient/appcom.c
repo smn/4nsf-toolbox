@@ -39,16 +39,68 @@ static int field(rd_t *r, int *ival, char *sval, int n)
     return 0;
 }
 
+/* print a variant tree (docs/appcom.md) into out: lists as [..], strings quoted,
+ * ints plain, and the raw bytes of anything of a type we have not met yet */
+static void dump(rd_t *r, char *out, int n, int depth)
+{
+    unsigned type, v, len;
+    int o = (int) strlen(out);
+    if (o > n - 40 || depth > 6 || !u32(r, &type)) return;
+    if (type == 4) {
+        if (!u32(r, &v)) return;
+        strcat(out, "[");
+        for (unsigned i = 0; i < v && i < 64 && r->p < r->end; i++) {
+            if (i) strcat(out, ", ");
+            dump(r, out, n, depth + 1);
+            if ((int) strlen(out) > n - 40) break;
+        }
+        strcat(out, "]");
+    } else if (type == 8) {
+        if (u32(r, &v)) snprintf(out + o, n - o, "%d", (int) v);
+    } else if (type == 6) {
+        if (!u32(r, &len) || (unsigned) (r->end - r->p) < len) return;
+        out[o++] = '"';
+        for (unsigned i = 0; i < len && o < n - 8; i++) {
+            unsigned char c = r->p[i];
+            if (c >= 32 && c < 127) out[o++] = (char) c;
+            else o += snprintf(out + o, n - o, "\\x%02x", c);
+        }
+        out[o++] = '"'; out[o] = 0;
+        r->p += (len + 3) & ~3u;
+    } else {
+        /* unknown type: its size is unknown too, so show what is left and stop */
+        o += snprintf(out + o, n - o, "<type %u:", type);
+        while (r->p < r->end && o < n - 8) o += snprintf(out + o, n - o, " %02x", *r->p++);
+        strcat(out, ">");
+        r->p = r->end;
+    }
+}
+
+/* log the first few messages of every id in full, then one in a hundred */
+static void log_unknown(int id, const unsigned char *d, int len)
+{
+    static struct { int id; unsigned n; } seen[64];
+    static char out[640];
+    rd_t r = { d + 8, d + len };
+    int i;
+    for (i = 0; i < 63 && seen[i].n && seen[i].id != id; i++) {}
+    seen[i].id = id;
+    if (seen[i].n++ >= 8 && seen[i].n % 100) return;
+    out[0] = 0;
+    dump(&r, out, sizeof out, 0);
+    nlog("appcom: from port %u, %d bytes, #%u: %s", d[4] | (d[5] << 8), len, seen[i].n, out);
+}
+
 static void datagram(const unsigned char *d, int len)
 {
     rd_t r = { d + 8, d + len };
     unsigned type, count;
     int id = 0, action = -1, iv;
     char s[7][96], tmp[8];
-    if (len < 24) return;
+    if (len < 20) return;
     if (!u32(&r, &type) || type != 4 || !u32(&r, &count)) return;
     if (field(&r, &id, tmp, sizeof tmp) != 8) return;
-    if (id != 12) { nlog("appcom: message %d ignored", id); return; }
+    if (id != 12) { log_unknown(id, d, len); return; }
     if (!u32(&r, &type) || type != 4 || !u32(&r, &count)) return;
     if (field(&r, &action, tmp, sizeof tmp) != 8) return;
     memset(s, 0, sizeof s);

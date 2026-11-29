@@ -56,13 +56,36 @@ static int rng(void *ctx, unsigned char *out, size_t len)
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
     int n = send(*(SOCKET *) ctx, (const char *) buf, (int) len, 0);
+    if (n < 0 && cfg.net_debug) nlog("net: send failed %d", WSAGetLastError());
     return n < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : n;
+}
+
+/* recv with a timeout of our own: SO_RCVTIMEO is not honoured by every
+ * Windows CE stack, and a dial-up link that drops leaves a socket that never
+ * reports anything. Returns bytes, 0 when closed, -1 on error, -2 on timeout. */
+static int sock_recv(SOCKET s, char *buf, int len)
+{
+    fd_set rd;
+    struct timeval tv;
+    int n;
+    FD_ZERO(&rd); FD_SET(s, &rd);
+    tv.tv_sec = cfg.net_timeout; tv.tv_usec = 0;
+    n = select(0, &rd, NULL, NULL, &tv);
+    if (n == 0) { if (cfg.net_debug) nlog("net: no data for %d s, giving up on the connection", cfg.net_timeout); return -2; }
+    if (n < 0) { if (cfg.net_debug) nlog("net: select failed %d", WSAGetLastError()); return -1; }
+    n = recv(s, buf, len, 0);
+    if (n < 0) {
+        int e = WSAGetLastError();
+        if (cfg.net_debug) nlog("net: recv failed %d", e);
+        return e == WSAETIMEDOUT ? -2 : -1;
+    }
+    return n;
 }
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    int n = recv(*(SOCKET *) ctx, (char *) buf, (int) len, 0);
-    if (n < 0) return WSAGetLastError() == WSAETIMEDOUT ? MBEDTLS_ERR_SSL_TIMEOUT : MBEDTLS_ERR_NET_RECV_FAILED;
+    int n = sock_recv(*(SOCKET *) ctx, (char *) buf, (int) len);
+    if (n < 0) return n == -2 ? MBEDTLS_ERR_SSL_TIMEOUT : MBEDTLS_ERR_NET_RECV_FAILED;
     return n;
 }
 
@@ -132,7 +155,7 @@ static int c_fill(conn_t *c)
 {
     int n;
     do {
-        n = c->tls ? mbedtls_ssl_read(&c->ssl, c->rb, sizeof c->rb) : recv(c->s, (char *) c->rb, sizeof c->rb, 0);
+        n = c->tls ? mbedtls_ssl_read(&c->ssl, c->rb, sizeof c->rb) : sock_recv(c->s, (char *) c->rb, sizeof c->rb);
     } while (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE);
     if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) n = 0;
     c->rpos = 0; c->rlen = n > 0 ? n : 0;
@@ -175,29 +198,66 @@ static int c_line(conn_t *c, char *out, int n)
     return -1;
 }
 
+/* failures are logged a few times, then only with net_debug: without a link every request fails */
+static int quiet(void)
+{
+    static LONG said;
+    return !cfg.net_debug && InterlockedIncrement(&said) > 5;
+}
+
 static SOCKET tcp_connect(const char *host, int port)
 {
     struct sockaddr_in sa;
     SOCKET s;
-    DWORD to = (DWORD) cfg.net_timeout * 1000;
+    DWORD to = (DWORD) cfg.net_timeout * 1000, t0 = GetTickCount(), t1;
+    u_long nb = 1;
+    fd_set wr, ex;
+    struct timeval tv;
+    int n;
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
     sa.sin_port = htons((u_short) port);
     sa.sin_addr.s_addr = inet_addr(host);
     if (sa.sin_addr.s_addr == INADDR_NONE) {
         struct hostent *he = gethostbyname(host);
-        if (!he) return INVALID_SOCKET;
+        if (!he) {
+            if (!quiet()) nlog("net: cannot resolve %s (error %d after %lu ms)", host, WSAGetLastError(), GetTickCount() - t0);
+            return INVALID_SOCKET;
+        }
         memcpy(&sa.sin_addr, he->h_addr_list[0], 4);
     }
+    t1 = GetTickCount();
     s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) { nlog("net: socket() failed %d", WSAGetLastError()); return s; }
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *) &to, sizeof to);
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *) &to, sizeof to);
-    if (connect(s, (struct sockaddr *) &sa, sizeof sa) != 0) { closesocket(s); return INVALID_SOCKET; }
+    /* connect without blocking so that a dead link costs net_timeout, not the stack's minutes */
+    ioctlsocket(s, FIONBIO, &nb);
+    if (connect(s, (struct sockaddr *) &sa, sizeof sa) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+        if (!quiet()) nlog("net: connect to %s (%s) failed %d", host, inet_ntoa(sa.sin_addr), WSAGetLastError());
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    FD_ZERO(&wr); FD_SET(s, &wr); FD_ZERO(&ex); FD_SET(s, &ex);
+    tv.tv_sec = cfg.net_timeout; tv.tv_usec = 0;
+    n = select(0, NULL, &wr, &ex, &tv);
+    if (n <= 0 || !FD_ISSET(s, &wr)) {
+        int e = 0, el = sizeof e;
+        getsockopt(s, SOL_SOCKET, SO_ERROR, (char *) &e, &el);
+        if (!quiet()) nlog("net: connect to %s (%s) %s, error %d after %lu ms", host, inet_ntoa(sa.sin_addr),
+                           n == 0 ? "timed out" : "failed", e, GetTickCount() - t1);
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    nb = 0;
+    ioctlsocket(s, FIONBIO, &nb);
+    if (cfg.net_debug) nlog("net: %s is %s, lookup %lu ms, connect %lu ms", host, inet_ntoa(sa.sin_addr), t1 - t0, GetTickCount() - t1);
     return s;
 }
 
 static int conn_open(conn_t *c, const char *host, int port, int tls)
 {
+    DWORD hs0 = 0;
     c->s = INVALID_SOCKET; c->tls = 0; c->rpos = c->rlen = 0;
     if (cfg.proxy_port) {
         char req[300], line[300];
@@ -228,17 +288,19 @@ static int conn_open(conn_t *c, const char *host, int port, int tls)
         mbedtls_ssl_set_bio(&c->ssl, &c->s, bio_send, bio_recv, NULL);
         /* one handshake at a time: they share the CA keys and the CPU */
         EnterCriticalSection(&g_hslock);
+        hs0 = GetTickCount();
         do rc = mbedtls_ssl_handshake(&c->ssl);
         while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+        hs0 = GetTickCount() - hs0;
         LeaveCriticalSection(&g_hslock);
         if (rc) {
             char e[100];
             mbedtls_strerror(rc, e, sizeof e);
-            nlog("net: TLS handshake with %s failed: %s", host, e);
+            nlog("net: TLS handshake with %s failed after %lu ms: %s", host, hs0, e);
             goto fail;
         }
     }
-    if (tls) nlog("net: %s %s %s", host, mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl));
+    if (tls) nlog("net: %s %s %s, handshake %lu ms", host, mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl), hs0);
     strncpy(c->host, host, sizeof c->host - 1);
     c->host[sizeof c->host - 1] = 0;
     c->port = port;
@@ -390,15 +452,17 @@ int http_get(const char *url, http_resp_t *r)
 
     for (attempt = 0; attempt < 2; attempt++) {
         int reused, keep = 0, rc;
+        DWORD t0;
         conn_t *c = conn_take(host, port, tls, attempt > 0, &reused);
         if (!c) { Sleep(200); continue; }
         if (!reused && conn_open(c, host, port, tls) != 0) {
             conn_release(c, 0);
             break;
         }
+        t0 = GetTickCount();
         rc = exchange(c, host, path, r, &keep);
         if (cfg.net_debug || rc != 0)
-            nlog("net: %s%.40s -> rc %d status %d len %d keep %d reused %d", host, path, rc, r->status, r->len, keep, reused);
+            nlog("net: %s%.40s -> rc %d status %d len %d keep %d reused %d, %lu ms", host, path, rc, r->status, r->len, keep, reused, GetTickCount() - t0);
         conn_release(c, rc == 0 && keep);
         if (rc == 0) {
             InterlockedExchange(&net_fail_streak, 0);

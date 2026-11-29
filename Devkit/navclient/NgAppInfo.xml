@@ -4,6 +4,8 @@
     <Exe>\My Flash Disk\Apps\NavClient\navclient.exe</Exe>
     <WindowName>NavClient</WindowName>
     <ClassName>NavClient</ClassName>
+    <Group>PositionInfo</Group>
+    <Group>SpeedInfoGps</Group>
     <Port>27110</Port>
 
     <IsVisible>1</IsVisible>

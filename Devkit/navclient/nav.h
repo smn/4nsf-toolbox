@@ -40,6 +40,7 @@ void to_utf8(const wchar_t *w, char *out, int n);
 /* ---- net.c: HTTP(S) client with keep-alive --------------------------------- */
 typedef struct { int status; char *body; int len; char ctype[48]; } http_resp_t;
 void net_init(void);
+void link_init(void);                   /* link.c: logs changes of the dial-up link and the addresses */
 /* 0 = got an answer (see status), <0 = no connection; free r->body afterwards */
 int http_get(const char *url, http_resp_t *r);
 void url_encode(const char *in, char *out, int outlen);

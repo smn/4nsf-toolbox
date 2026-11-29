@@ -1144,6 +1144,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     v_wx = p_wx; v_wy = p_wy; v_zoom = cfg.zoom;
 
     net_init();
+    link_init();
     tiles_init(g_wnd);
     voice_init();
     gps_init(g_wnd);

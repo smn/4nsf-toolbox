@@ -69,6 +69,44 @@ static void sentence(char *line)
     }
 }
 
+/* the port did not open: write down what could tell us why. Which serial
+ * and GPS drivers are loaded, and whether the port opens in any other way
+ * (another program, Navigon, normally holds it). */
+static void diagnose(void)
+{
+    static const struct { DWORD access, share; const char *what; } tries[] = {
+        { GENERIC_READ, 0, "read only" },
+        { GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, "read only, shared" },
+        { GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, "read/write, shared" },
+        { 0, FILE_SHARE_READ | FILE_SHARE_WRITE, "query only" },
+    };
+    HKEY k, sub;
+    char line[600] = "";
+    for (int i = 0; i < 4; i++) {
+        HANDLE h = CreateFileW(cfg.gps_port, tries[i].access, tries[i].share, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) nlog("gps: %ls %s: error %lu", cfg.gps_port, tries[i].what, GetLastError());
+        else { nlog("gps: %ls %s: opens", cfg.gps_port, tries[i].what); CloseHandle(h); }
+    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Drivers\\Active", 0, 0, &k) != ERROR_SUCCESS) return;
+    for (DWORD i = 0; i < 200; i++) {
+        wchar_t name[64], dev[32] = L"", key[160] = L"";
+        DWORD n = 64, sz, type;
+        if (RegEnumKeyExW(k, i, name, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (RegOpenKeyExW(k, name, 0, 0, &sub) != ERROR_SUCCESS) continue;
+        sz = sizeof dev; RegQueryValueExW(sub, L"Name", NULL, &type, (BYTE *) dev, &sz);
+        sz = sizeof key; RegQueryValueExW(sub, L"Key", NULL, &type, (BYTE *) key, &sz);
+        RegCloseKey(sub);
+        if (!dev[0]) continue;
+        if (!wcsncmp(dev, L"COM", 3) || !wcsncmp(dev, L"GP", 2) || !wcsncmp(dev, L"BSP", 3) || !wcsncmp(dev, L"RDS", 3)) {
+            nlog("gps: driver %ls = %ls", dev, key);
+        } else if (strlen(line) < sizeof line - 12) {
+            snprintf(line + strlen(line), 12, "%ls ", dev);
+        }
+    }
+    RegCloseKey(k);
+    nlog("gps: other drivers: %s", line);
+}
+
 static DWORD WINAPI reader(LPVOID arg)
 {
     (void) arg;
@@ -80,7 +118,10 @@ static DWORD WINAPI reader(LPVOID arg)
         int len = 0;
         if (h == INVALID_HANDLE_VALUE) {
             static int said;
-            if (!said++) nlog("gps: cannot open %ls (error %lu), retrying", cfg.gps_port, GetLastError());
+            if (!said++) {
+                nlog("gps: cannot open %ls (error %lu), retrying", cfg.gps_port, GetLastError());
+                diagnose();
+            }
             Sleep(5000);
             continue;
         }
