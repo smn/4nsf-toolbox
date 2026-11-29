@@ -6,6 +6,7 @@
 #include "nav.h"
 
 config_t cfg;
+int g_night;
 static CRITICAL_SECTION g_loglock;
 static FILE *g_log;
 static int g_loglines;
@@ -64,7 +65,10 @@ void cfg_load(void)
     g_log = _wfopen(path, L"w");
 
     /* defaults: the keyless development services; see navclient.ini for the others */
-    set(cfg.tile_url, sizeof cfg.tile_url, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+    set(cfg.tile_url, sizeof cfg.tile_url, "https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png");
+    set(cfg.attribution, sizeof cfg.attribution, "\xC2\xA9 OpenStreetMap contributors, HOT");
+    set(cfg.font_face, sizeof cfg.font_face, "Tahoma");
+    cfg.tile_scale = 1; cfg.show_speed = 1;
     set(cfg.route_url, sizeof cfg.route_url,
         "https://router.project-osrm.org/route/v1/driving/{from};{to}?steps=true&geometries=polyline6&overview=full");
     set(cfg.geocode_url, sizeof cfg.geocode_url,
@@ -77,7 +81,7 @@ void cfg_load(void)
     cfg.appcom_port = 27110;
     cfg.home_lat = 52.4227; cfg.home_lon = 10.7865;
     cfg.zoom = 15; cfg.min_zoom = 3; cfg.max_zoom = 18;
-    cfg.heading_up = 1; cfg.voice = 1; cfg.night = 0; cfg.precision = 6; cfg.mem_tiles = 40; cfg.net_timeout = 30;
+    cfg.heading_up = 1; cfg.voice = 1; cfg.night = 2; cfg.precision = 6; cfg.mem_tiles = 40; cfg.net_timeout = 30;
 
     wsprintfW(path, L"%snavclient.ini", cfg.dir);
     f = _wfopen(path, L"r");
@@ -94,6 +98,12 @@ void cfg_load(void)
         e = line + strlen(line);
         while (e > line && e[-1] == ' ') *--e = 0;
         if (!strcmp(line, "tile_url")) set(cfg.tile_url, sizeof cfg.tile_url, v);
+        else if (!strcmp(line, "tile_url_night")) set(cfg.tile_url_night, sizeof cfg.tile_url_night, v);
+        else if (!strcmp(line, "tile_scale")) cfg.tile_scale = atoi(v) == 2 ? 2 : 1;
+        else if (!strcmp(line, "attribution")) set(cfg.attribution, sizeof cfg.attribution, v);
+        else if (!strcmp(line, "font_face")) set(cfg.font_face, sizeof cfg.font_face, v);
+        else if (!strcmp(line, "font_file")) set(cfg.font_file, sizeof cfg.font_file, v);
+        else if (!strcmp(line, "show_speed")) cfg.show_speed = atoi(v);
         else if (!strcmp(line, "route_url")) set(cfg.route_url, sizeof cfg.route_url, v);
         else if (!strcmp(line, "geocode_url")) set(cfg.geocode_url, sizeof cfg.geocode_url, v);
         else if (!strcmp(line, "user_agent")) set(cfg.user_agent, sizeof cfg.user_agent, v);
@@ -116,7 +126,7 @@ void cfg_load(void)
         else if (!strcmp(line, "voice_dump")) cfg.voice_dump = atoi(v);
         else if (!strcmp(line, "net_debug")) cfg.net_debug = atoi(v);
         else if (!strcmp(line, "net_timeout")) cfg.net_timeout = atoi(v);
-        else if (!strcmp(line, "night")) cfg.night = atoi(v);
+        else if (!strcmp(line, "night")) cfg.night = !strcmp(v, "auto") ? 2 : atoi(v);
         else if (!strcmp(line, "polyline_precision")) cfg.precision = atoi(v);
         else if (!strcmp(line, "mem_tiles")) cfg.mem_tiles = atoi(v);
     }
@@ -124,6 +134,7 @@ void cfg_load(void)
     if (cfg.mem_tiles < 16) cfg.mem_tiles = 16;
     if (cfg.mem_tiles > 128) cfg.mem_tiles = 128;
     if (cfg.max_zoom > 19) cfg.max_zoom = 19;
+    g_night = cfg.night == 1;
     nlog("config: tiles %s", cfg.tile_url);
     nlog("config: proxy %s:%d gps %ls cache %ls", cfg.proxy_host, cfg.proxy_port, cfg.gps_port, cfg.cache_dir);
 }

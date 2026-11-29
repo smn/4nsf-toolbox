@@ -5,11 +5,16 @@
 #include <windows.h>
 #include "navcore.h"
 
-#define NAV_VERSION "0.1"
+#define NAV_VERSION "0.2"
 
 /* ---- util.c: configuration and log ---------------------------------------- */
 typedef struct {
     char tile_url[256];         /* {z} {x} {y} */
+    char tile_url_night[256];   /* optional dark style; without it day tiles are recoloured */
+    char attribution[96];
+    char font_face[40], font_file[MAX_PATH];
+    int tile_scale;             /* 2 = draw tiles twice as large (bigger roads and labels) */
+    int show_speed;
     char route_url[400];        /* {from} {to} as "lon,lat"; {bearing} optional */
     char geocode_url[400];      /* {q}, optional {lat} {lon} */
     char user_agent[96];
@@ -26,6 +31,7 @@ typedef struct {
     char cafile[MAX_PATH];
 } config_t;
 extern config_t cfg;
+extern int g_night;             /* night colours in effect (cfg.night: 0 day, 1 night, 2 by the sun) */
 void cfg_load(void);
 void nlog(const char *fmt, ...);
 void to_wide(const char *utf8, wchar_t *out, int n);
@@ -58,6 +64,7 @@ typedef struct {
     float speed;                /* m/s */
     float heading;              /* degrees, kept while standing */
     int sats, fixes;
+    int year, month, day, hour, minute;     /* UTC from the receiver, year 0 = not known yet */
     DWORD tick;                 /* when the last sentence arrived */
 } gps_t;
 void gps_init(HWND notify);

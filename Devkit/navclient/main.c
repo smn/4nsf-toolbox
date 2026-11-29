@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nav.h"
+#include "gfx.h"
 
 #define PI 3.14159265358979323846
 
@@ -22,7 +23,7 @@ static HBITMAP g_dib;
 static uint16_t *g_fb;                  /* W x H, RGB565, top-down */
 static uint16_t *g_map;                 /* MS x MS north-up map for the rotated view */
 static int MS;
-static HFONT f_small, f_med, f_big;
+static HFONT f_tiny, f_small, f_med, f_bold, f_num, f_big;
 
 enum { SCR_MAP, SCR_MENU, SCR_KEYS, SCR_RESULTS, SCR_STEPS };
 static int g_screen = SCR_MAP;
@@ -37,7 +38,7 @@ static gps_t g_gps;
 static double p_lat, p_lon;
 static uint32_t p_wx, p_wy;
 static float p_heading;
-static int g_gps_count;
+static int g_gps_count, g_ticks;
 
 /* route and guidance */
 static route_t *g_route;
@@ -61,6 +62,8 @@ typedef struct { int id, x, y, w, h; } btn_t;
 static btn_t g_btn[64];
 static int g_nbtn, g_down_btn = -1;
 static int g_drag, g_panned, g_down_x, g_down_y;
+static RECT g_blk[16];
+static int g_nblk;
 static uint32_t g_drag_wx, g_drag_wy;
 
 enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN,
@@ -69,6 +72,8 @@ enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN,
        K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310 };
 
 /* ---- small helpers ----------------------------------------------------------- */
+static void update_night(void);
+
 static void toast(const char *fmt, ...)
 {
     va_list ap;
@@ -81,13 +86,13 @@ static void toast(const char *fmt, ...)
 }
 
 static COLORREF rgb(int r, int g, int b) { return RGB(r, g, b); }
+#define C_CARD   gfx_rgb(22, 24, 28)
+#define C_WHITE  0xFFFF
+#define C_BLUE   gfx_rgb(36, 128, 255)
 
 static void fill(int x, int y, int w, int h, COLORREF c)
 {
-    RECT r = { x, y, x + w, y + h };
-    HBRUSH b = CreateSolidBrush(c);
-    FillRect(g_dc, &r, b);
-    DeleteObject(b);
+    gfx_rrect(x, y, w, h, 0, gfx_rgb(GetRValue(c), GetGValue(c), GetBValue(c)), 32);
 }
 
 static void text(int x, int y, int w, int h, HFONT f, COLORREF c, const char *utf8, UINT flags)
@@ -101,13 +106,46 @@ static void text(int x, int y, int w, int h, HFONT f, COLORREF c, const char *ut
     DrawTextW(g_dc, ws, -1, &r, flags | DT_SINGLELINE | DT_NOPREFIX);
 }
 
+static int text_w(HFONT f, const char *utf8)
+{
+    wchar_t ws[260];
+    SIZE sz = { 0, 0 };
+    to_wide(utf8, ws, 260);
+    SelectObject(g_dc, f);
+    GetTextExtentPoint32W(g_dc, ws, (int) wcslen(ws), &sz);
+    return sz.cx;
+}
+
+/* parts of the map screen that belong to a card: no panning or pin there */
+static void block(int x, int y, int w, int h)
+{
+    if (g_nblk < 16) { RECT r = { x, y, x + w, y + h }; g_blk[g_nblk++] = r; }
+}
+
+/* a floating dark card with a soft shadow */
+static void card(int x, int y, int w, int h, int rad)
+{
+    gfx_rrect(x + 1, y + 3, w, h, rad, 0x0000, 6);
+    gfx_rrect(x, y, w, h, rad, C_CARD, 29);
+    block(x, y, w, h);
+}
+
 static void button(int id, int x, int y, int w, int h, const char *label, HFONT f, int enabled)
 {
     int down = g_down_btn == id;
-    fill(x, y, w, h, rgb(70, 76, 84));
-    fill(x + 1, y + 1, w - 2, h - 2, down ? rgb(40, 110, 200) : rgb(34, 38, 44));
-    text(x + 2, y, w - 4, h, f, enabled ? rgb(240, 240, 240) : rgb(110, 110, 110), label, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+    gfx_rrect(x, y, w, h, 9, down ? gfx_rgb(36, 110, 220) : gfx_rgb(40, 44, 52), 32);
+    text(x + 4, y, w - 8, h, f, enabled ? rgb(240, 240, 240) : rgb(105, 108, 114), label, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
     if (enabled && g_nbtn < 64) { btn_t b = { id, x, y, w, h }; g_btn[g_nbtn++] = b; }
+}
+
+/* a round button floating on the map; the caller draws the symbol */
+static void map_button(int id, int cx, int cy)
+{
+    int down = g_down_btn == id;
+    gfx_disc(cx + 0.5f, cy + 2.5f, 21, 0x0000, 6);
+    gfx_disc(cx, cy, 20, down ? gfx_rgb(36, 110, 220) : C_CARD, 29);
+    block(cx - 22, cy - 22, 44, 44);
+    if (g_nbtn < 64) { btn_t b = { id, cx - 22, cy - 22, 44, 44 }; g_btn[g_nbtn++] = b; }
 }
 
 static void fmt_dist(float m, char *out, int n)
@@ -116,6 +154,85 @@ static void fmt_dist(float m, char *out, int n)
     else if (m >= 1000) snprintf(out, n, "%d.%d km", (int) (m / 1000), ((int) (m / 100)) % 10);
     else if (m >= 100) snprintf(out, n, "%d m", ((int) (m + 25) / 50) * 50);
     else snprintf(out, n, "%d m", ((int) (m + 5) / 10) * 10);
+}
+
+/* ---- road numbers and names -------------------------------------------------- */
+/* "A 12; E 35" -> "A12" */
+static void first_ref(const char *ref, char *out, int n)
+{
+    int o = 0;
+    for (; *ref && *ref != ';' && *ref != ',' && o < n - 1; ref++)
+        if (*ref != ' ') out[o++] = *ref;
+    out[o] = 0;
+}
+
+static int looks_like_ref(const char *s, int len)
+{
+    int digit = 0;
+    if (len < 2 || len > 9 || !(s[0] >= 'A' && s[0] <= 'Z')) return 0;
+    for (int i = 0; i < len; i++) {
+        if (s[i] >= '0' && s[i] <= '9') digit = 1;
+        else if (!(s[i] >= 'A' && s[i] <= 'Z') && s[i] != ' ') return 0;
+    }
+    return digit;
+}
+
+/* what to show for a step: a road shield and a line of text */
+static void step_label(const step_t *st, char *shield, int sn, char *label, int ln)
+{
+    const char *colon = strstr(st->dest, ": ");
+    shield[0] = label[0] = 0;
+    if (st->type == M_ARRIVE) { snprintf(label, ln, "%s", g_route && g_route->dname[0] ? g_route->dname : "Destination"); return; }
+    if (st->dest[0] && colon && looks_like_ref(st->dest, (int) (colon - st->dest))) {
+        char tmp[32];
+        snprintf(tmp, sizeof tmp, "%.*s", (int) (colon - st->dest), st->dest);
+        first_ref(tmp, shield, sn);
+        snprintf(label, ln, "%s", colon + 2);
+    } else if (st->dest[0] && (st->type == M_FORK || st->type == M_ONRAMP || st->type == M_OFFRAMP || st->type == M_MERGE)) {
+        first_ref(st->ref, shield, sn);
+        snprintf(label, ln, "%s", st->dest);
+    } else {
+        first_ref(st->ref, shield, sn);
+        snprintf(label, ln, "%s", st->name);
+    }
+    if (!label[0] && !shield[0]) {              /* nothing to name: say what to do */
+        char t[200], *c;
+        step_text(st, t, sizeof t);
+        c = strstr(t, ": ");
+        if (c) *c = 0;
+        snprintf(label, ln, "%s", t);
+    }
+}
+
+/* a road shield; returns its width. Colours follow the usual signs: motorways
+ * red in the Netherlands and France and blue elsewhere, E-roads green,
+ * other numbered roads yellow. */
+static int draw_shield(int x, int y, int h, const char *ref, int draw)
+{
+    int w = text_w(f_tiny, ref) + 10;
+    uint16_t bg = gfx_rgb(250, 250, 250);
+    COLORREF fg = rgb(20, 20, 20);
+    int nl = p_lat > 50.7 && p_lat < 53.6 && p_lon > 3.3 && p_lon < 7.25;
+    int fr = p_lat > 42.3 && p_lat < 51.1 && p_lon > -4.8 && p_lon < 8.2 && !nl;
+    if (!ref[0]) return 0;
+    if (ref[0] == 'A' && ref[1] >= '0' && ref[1] <= '9') { bg = nl || fr ? gfx_rgb(205, 30, 36) : gfx_rgb(0, 92, 175); fg = rgb(255, 255, 255); }
+    else if (ref[0] == 'E' && ref[1] >= '0' && ref[1] <= '9') { bg = gfx_rgb(0, 128, 72); fg = rgb(255, 255, 255); }
+    else if (ref[1] >= '0' && ref[1] <= '9') { bg = gfx_rgb(250, 204, 20); fg = rgb(20, 20, 20); }
+    if (draw) {
+        gfx_rrect(x, y, w, h, 4, bg, 32);
+        text(x, y, w, h, f_tiny, fg, ref, DT_CENTER | DT_VCENTER);
+    }
+    return w;
+}
+
+/* shield + text in one line, clipped to maxw; centred when centre is set */
+static void shield_line(int x, int y, int maxw, int h, HFONT f, COLORREF c, const char *shield, const char *label, int centre)
+{
+    int sw = shield[0] ? draw_shield(0, 0, 0, shield, 0) + 6 : 0, tw = label[0] ? text_w(f, label) : 0;
+    if (sw + tw > maxw) tw = maxw - sw;
+    if (centre) x += (maxw - sw - tw) / 2;
+    if (shield[0]) draw_shield(x, y + (h - 18) / 2, 18, shield, 1);
+    if (tw > 0) text(x + sw, y, tw, h, f, c, label, DT_VCENTER | DT_END_ELLIPSIS);
 }
 
 /* ---- map geometry ------------------------------------------------------------ */
@@ -177,7 +294,7 @@ static void draw_tiles(uint16_t *dst, int dw, int dh, int cx, int cy)
     int z = v_zoom, n = 1 << z;
     int px = (int) (v_wx >> shift()), py = (int) (v_wy >> shift());
     int left = px - cx, top = py - cy;
-    uint16_t blank = cfg.night ? 0x18E3 : 0xDEDB;
+    uint16_t blank = g_night ? 0x18E3 : 0xDEDB;
     for (int ty = top >> 8; ty <= (top + dh - 1) >> 8; ty++) {
         for (int tx = left >> 8; tx <= (left + dw - 1) >> 8; tx++) {
             int ox = (tx << 8) - left, oy = (ty << 8) - top;       /* where the tile goes in dst */
@@ -228,17 +345,6 @@ static void draw_map(void)
 }
 
 /* ---- overlays ---------------------------------------------------------------- */
-static void polyline2(POINT *pts, int n)
-{
-    HPEN outer = CreatePen(PS_SOLID, 9, rgb(18, 60, 160)), inner = CreatePen(PS_SOLID, 5, rgb(70, 150, 255));
-    HGDIOBJ old = SelectObject(g_dc, outer);
-    Polyline(g_dc, pts, n);
-    SelectObject(g_dc, inner);
-    Polyline(g_dc, pts, n);
-    SelectObject(g_dc, old);
-    DeleteObject(outer); DeleteObject(inner);
-}
-
 /* clip a segment to a box around the screen; 0 = not visible */
 static int clip_seg(double *x0, double *y0, double *x1, double *y1)
 {
@@ -258,257 +364,249 @@ static int clip_seg(double *x0, double *y0, double *x1, double *y1)
     return 1;
 }
 
+/* the route as a smooth line with a darker casing, from the car onwards */
 static void draw_route(void)
 {
-    POINT pts[256];
-    int n = 0, px = 0, py = 0, have_prev = 0;
+    static float seg[1200][4];
+    int n = 0, px = 0, py = 0, have_prev = 0, start;
     const route_t *r = g_route;
-    int start;
+    float wide = v_zoom >= 15 ? 10.0f : v_zoom >= 12 ? 8.0f : 6.5f;
     if (!r) return;
     start = g_guiding && g_guide.snap.seg >= 0 ? g_guide.snap.seg + 1 : 0;
     if (g_guiding && g_guide.snap.seg >= 0 && g_guide.snap.lateral < 50) {
-        w2s(p_wx, p_wy, &px, &py);          /* begin at the car */
+        w2s(p_wx, p_wy, &px, &py);
         have_prev = 1;
     }
-    for (int i = start; i < r->npts; i++) {
+    for (int i = start; i < r->npts && n < 1200; i++) {
         int sx, sy;
         w2s(r->wx[i], r->wy[i], &sx, &sy);
         if (have_prev) {
-            int in_a = px > -2000 && px < 2000 + W && py > -2000 && py < 2000 + H;
-            int in_b = sx > -2000 && sx < 2000 + W && sy > -2000 && sy < 2000 + H;
+            int in_a = px >= -64 && px < W + 64 && py >= -64 && py < H + 64;
+            int in_b = sx >= -64 && sx < W + 64 && sy >= -64 && sy < H + 64;
             if (in_a && in_b) {
-                if (n == 0) { pts[0].x = px; pts[0].y = py; n = 1; }
-                if (abs(sx - pts[n - 1].x) + abs(sy - pts[n - 1].y) >= 3 || i == r->npts - 1) {
-                    pts[n].x = sx; pts[n].y = sy;
-                    if (++n == 256) { polyline2(pts, n); pts[0] = pts[255]; n = 1; }
-                }
-            } else {
+                if (abs(sx - px) + abs(sy - py) < 2 && i != r->npts - 1) continue;   /* too short to matter */
+                seg[n][0] = (float) px; seg[n][1] = (float) py; seg[n][2] = (float) sx; seg[n][3] = (float) sy; n++;
+            } else if (!((px < -64 && sx < -64) || (px >= W + 64 && sx >= W + 64) || (py < -64 && sy < -64) || (py >= H + 64 && sy >= H + 64))) {
                 double x0 = px, y0 = py, x1 = sx, y1 = sy;
-                if (n > 1) polyline2(pts, n);
-                n = 0;
                 if (clip_seg(&x0, &y0, &x1, &y1)) {
-                    POINT s[2] = { { (int) x0, (int) y0 }, { (int) x1, (int) y1 } };
-                    polyline2(s, 2);
+                    seg[n][0] = (float) x0; seg[n][1] = (float) y0; seg[n][2] = (float) x1; seg[n][3] = (float) y1; n++;
                 }
             }
         }
         px = sx; py = sy; have_prev = 1;
     }
-    if (n > 1) polyline2(pts, n);
+    for (int i = 0; i < n; i++) gfx_line(seg[i][0], seg[i][1], seg[i][2], seg[i][3], wide, gfx_rgb(14, 70, 190), 32);
+    for (int i = 0; i < n; i++) gfx_line(seg[i][0], seg[i][1], seg[i][2], seg[i][3], wide - 3.5f, C_BLUE, 32);
 }
 
-static void dot(uint32_t wx, uint32_t wy, int rad, COLORREF fillc, COLORREF edge)
+static void dot(uint32_t wx, uint32_t wy, float rad, uint16_t fillc, uint16_t edge)
 {
     int sx, sy;
-    HBRUSH b = CreateSolidBrush(fillc);
-    HPEN p = CreatePen(PS_SOLID, 2, edge);
-    HGDIOBJ ob, op;
     w2s(wx, wy, &sx, &sy);
-    if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) { DeleteObject(b); DeleteObject(p); return; }
-    ob = SelectObject(g_dc, b); op = SelectObject(g_dc, p);
-    Ellipse(g_dc, sx - rad, sy - rad, sx + rad + 1, sy + rad + 1);
-    SelectObject(g_dc, ob); SelectObject(g_dc, op);
-    DeleteObject(b); DeleteObject(p);
+    if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) return;
+    gfx_disc((float) sx, sy + 1.5f, rad + 1.5f, 0x0000, 6);
+    gfx_disc((float) sx, (float) sy, rad, edge, 32);
+    gfx_disc((float) sx, (float) sy, rad - 2.5f, fillc, 32);
 }
 
-static void draw_car(void)
+/* a pictogram, with the exit number inside a roundabout */
+static void glyph(int cx, int cy, int size, const step_t *st, uint16_t col)
 {
-    static const int shape[4][2] = { { 0, -15 }, { 10, 11 }, { 0, 5 }, { -10, 11 } };
-    POINT pts[4];
-    int sx, sy;
-    double a = (p_heading - v_rot) * PI / 180.0, c = cos(a), s = sin(a);
-    HBRUSH b = CreateSolidBrush(g_gps.valid ? rgb(30, 110, 255) : rgb(130, 130, 130));
-    HPEN p = CreatePen(PS_SOLID, 2, rgb(255, 255, 255));
-    HGDIOBJ ob, op;
-    w2s(p_wx, p_wy, &sx, &sy);
-    for (int i = 0; i < 4; i++) {
-        pts[i].x = sx + (int) (shape[i][0] * c - shape[i][1] * s);
-        pts[i].y = sy + (int) (shape[i][0] * s + shape[i][1] * c);
-    }
-    ob = SelectObject(g_dc, b); op = SelectObject(g_dc, p);
-    Polygon(g_dc, pts, 4);
-    SelectObject(g_dc, ob); SelectObject(g_dc, op);
-    DeleteObject(b); DeleteObject(p);
-}
-
-static int mod_angle(int type, int mod)
-{
-    switch (mod) {
-    case D_UTURN: return 180;
-    case D_SHARP_LEFT: return -135;
-    case D_LEFT: return type == M_FORK || type == M_OFFRAMP || type == M_ONRAMP || type == M_MERGE ? -40 : -90;
-    case D_SLIGHT_LEFT: return -40;
-    case D_SLIGHT_RIGHT: return 40;
-    case D_RIGHT: return type == M_FORK || type == M_OFFRAMP || type == M_ONRAMP || type == M_MERGE ? 40 : 90;
-    case D_SHARP_RIGHT: return 135;
-    default: return 0;
-    }
-}
-
-/* a manoeuvre pictogram in a size x size box with centre (cx, cy) */
-static void draw_arrow(int cx, int cy, int size, int type, int mod, int exit_no, COLORREF col)
-{
-    int pw = size / 7 < 2 ? 2 : size / 7;
-    HPEN pen = CreatePen(PS_SOLID, pw, col);
-    HBRUSH br = CreateSolidBrush(col);
-    HGDIOBJ op = SelectObject(g_dc, pen), ob = SelectObject(g_dc, br);
-    if (type == M_ARRIVE) {
-        int r = size / 3;
-        HBRUSH hole = CreateSolidBrush(rgb(20, 24, 28));
-        Ellipse(g_dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
-        SelectObject(g_dc, hole);
-        Ellipse(g_dc, cx - r / 2, cy - r / 2, cx + r / 2 + 1, cy + r / 2 + 1);
-        SelectObject(g_dc, br);
-        DeleteObject(hole);
-    } else if (type == M_ROUNDABOUT) {
-        int r = size * 3 / 10;
+    gfx_glyph((float) cx, (float) cy, (float) size, st->type, st->mod, st->angle, col);
+    if (st->type == M_ROUNDABOUT && st->exit && size >= 40) {
         char num[4];
-        HBRUSH hole = (HBRUSH) GetStockObject(NULL_BRUSH);
-        SelectObject(g_dc, hole);
-        Ellipse(g_dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
-        SelectObject(g_dc, br);
-        if (exit_no) {
-            snprintf(num, sizeof num, "%d", exit_no);
-            text(cx - r, cy - r, 2 * r, 2 * r, size > 30 ? f_med : f_small, col, num, DT_CENTER | DT_VCENTER);
-        }
-    } else if (mod == D_UTURN) {
-        POINT p[4] = { { cx + size / 5, cy + size * 2 / 5 }, { cx + size / 5, cy - size / 4 },
-                       { cx - size / 5, cy - size / 4 }, { cx - size / 5, cy + size / 8 } };
-        POINT h[3] = { { cx - size / 5, cy + size * 2 / 5 }, { cx - size / 5 - size / 5, cy + size / 10 }, { cx - size / 5 + size / 5, cy + size / 10 } };
-        Polyline(g_dc, p, 4);
-        Polygon(g_dc, h, 3);
-    } else {
-        double a = mod_angle(type, mod) * PI / 180.0, s = sin(a), c = cos(a);
-        int stem = size * 2 / 5, arm = a == 0 ? size * 3 / 10 : size * 3 / 10, head = size / 4;
-        int ex = cx, ey = cy + (a == 0 ? 0 : size / 10);                 /* elbow */
-        int tx = ex + (int) (arm * s), ty = ey - (int) (arm * c);        /* start of the head */
-        POINT p[3] = { { cx, cy + stem }, { ex, ey }, { tx, ty } };
-        POINT h[3] = { { tx + (int) (head * s), ty - (int) (head * c) },
-                       { tx + (int) (head * 0.7 * c), ty + (int) (head * 0.7 * s) },
-                       { tx - (int) (head * 0.7 * c), ty - (int) (head * 0.7 * s) } };
-        Polyline(g_dc, p, 3);
-        Polygon(g_dc, h, 3);
+        int r = size / 5;
+        snprintf(num, sizeof num, "%d", st->exit);
+        text(cx - r, cy - size / 25 - r, 2 * r, 2 * r, f_tiny, rgb(255, 255, 255), num, DT_CENTER | DT_VCENTER);
     }
-    SelectObject(g_dc, op); SelectObject(g_dc, ob);
-    DeleteObject(pen); DeleteObject(br);
 }
 
-static void draw_lanes(const step_t *s)
+static void draw_lanes(const step_t *s, int x, int y, int w)
 {
-    int bw = 26, total = s->nlanes * bw, x = (W - total) / 2, y = H - 30 - 34;
-    if (s->nlanes < 2) return;
-    fill(x - 3, y - 3, total + 6, 34, rgb(20, 24, 28));
+    int bw = 28, total = s->nlanes * bw, x0 = x + (w - total) / 2;
     for (int i = 0; i < s->nlanes; i++) {
-        int valid = s->lanes[i] & LANE_VALID;
-        COLORREF col = valid ? rgb(255, 255, 255) : rgb(95, 100, 105);
-        fill(x + i * bw + 1, y, bw - 2, 28, valid ? rgb(30, 90, 60) : rgb(40, 44, 50));
+        int valid = s->lanes[i] & LANE_VALID, any = 0;
+        uint16_t col = valid ? C_WHITE : gfx_rgb(96, 100, 108);
+        if (valid) gfx_rrect(x0 + i * bw + 1, y, bw - 2, 30, 6, gfx_rgb(52, 58, 68), 32);
         for (int m = D_UTURN; m <= D_SHARP_RIGHT; m++)
-            if (s->lanes[i] & (1 << m)) draw_arrow(x + i * bw + bw / 2, y + 13, 22, M_TURN, m, 0, col);
-        if (!(s->lanes[i] & 0x1FE)) draw_arrow(x + i * bw + bw / 2, y + 13, 22, M_TURN, D_STRAIGHT, 0, col);
+            if (s->lanes[i] & (1 << m)) { gfx_glyph(x0 + i * bw + bw / 2.0f, y + 15.0f, 26, M_TURN, m, 0, col); any = 1; }
+        if (!any) gfx_glyph(x0 + i * bw + bw / 2.0f, y + 15.0f, 26, M_TURN, D_STRAIGHT, 0, col);
     }
 }
 
 /* ---- screens ----------------------------------------------------------------- */
+static void draw_turn_card(void)
+{
+    const route_t *r = g_route;
+    const step_t *n = g_guide.next >= 0 ? &r->steps[g_guide.next] : NULL;
+    int x = 6, y = 6, w = 240;
+    if (g_guide.snap.lateral > 50 && !g_guide.arrived) {
+        card(x, y, w, 44, 12);
+        text(x + 16, y, w - 24, 44, f_med, rgb(255, 205, 90), g_req_busy ? "Recalculating the route..." : "Off the route", DT_VCENTER);
+        return;
+    }
+    if (g_guide.arrived) {
+        step_t arr;
+        memset(&arr, 0, sizeof arr);
+        arr.type = M_ARRIVE;
+        card(x, y, w, 70, 12);
+        glyph(x + 35, y + 35, 54, &arr, C_WHITE);
+        text(x + 70, y + 5, w - 78, 36, f_big, rgb(255, 255, 255), "Arrived", DT_VCENTER);
+        text(x + 70, y + 41, w - 78, 22, f_med, rgb(190, 200, 212), r->dname, DT_VCENTER | DT_END_ELLIPSIS);
+        return;
+    }
+    if (!n) return;
+    {
+        char d[24], shield[16], label[200];
+        int lanes = n->nlanes >= 2 && g_guide.to_next < 900, h = 70 + (lanes ? 38 : 0), chain = -1;
+        for (int j = g_guide.next + 1; j < r->nsteps; j++)
+            if (step_spoken(&r->steps[j])) { if (r->steps[j].at - n->at < 150) chain = j; break; }
+        card(x, y, w, h, 12);
+        glyph(x + 35, y + 35, 54, n, C_WHITE);
+        fmt_dist(g_guide.to_next, d, sizeof d);
+        text(x + 70, y + 3, w - 78, 38, f_big, rgb(255, 255, 255), d, DT_VCENTER);
+        step_label(n, shield, sizeof shield, label, sizeof label);
+        shield_line(x + 70, y + 41, w - 80, 22, f_med, rgb(190, 200, 212), shield, label, 0);
+        if (lanes) draw_lanes(n, x, y + 70, w);
+        if (chain >= 0) {
+            card(x, y + h + 5, 96, 36, 10);
+            text(x + 12, y + h + 5, 46, 36, f_small, rgb(190, 200, 212), "Then", DT_VCENTER);
+            glyph(x + 72, y + h + 23, 30, &r->steps[chain], C_WHITE);
+        }
+    }
+}
+
+static void draw_arrival_card(void)
+{
+    SYSTEMTIME st;
+    int secs = (int) g_guide.remain_s, mins, x = 6, y = H - 52, cw = 68;
+    char v[3][16];
+    const char *lab[3] = { "arrival", "min", "km" };
+    GetLocalTime(&st);
+    mins = st.wHour * 60 + st.wMinute + (secs + 30) / 60;
+    snprintf(v[0], 16, "%d:%02d", (mins / 60) % 24, mins % 60);
+    if (secs < 6000) snprintf(v[1], 16, "%d", (secs + 30) / 60);
+    else { snprintf(v[1], 16, "%d:%02d", secs / 3600, (secs / 60) % 60); lab[1] = "hrs"; }
+    if (g_guide.remain_m >= 10000) snprintf(v[2], 16, "%d", (int) (g_guide.remain_m / 1000 + 0.5f));
+    else if (g_guide.remain_m >= 1000) snprintf(v[2], 16, "%d.%d", (int) (g_guide.remain_m / 1000), ((int) (g_guide.remain_m / 100)) % 10);
+    else { snprintf(v[2], 16, "%d", ((int) (g_guide.remain_m + 5) / 10) * 10); lab[2] = "m"; }
+    card(x, y, cw * 3 + 2, 46, 12);
+    for (int i = 0; i < 3; i++) {
+        text(x + i * cw, y + 2, cw, 28, f_num, i == 0 ? rgb(110, 220, 130) : rgb(255, 255, 255), v[i], DT_CENTER | DT_VCENTER);
+        text(x + i * cw, y + 28, cw, 14, f_tiny, rgb(150, 158, 170), lab[i], DT_CENTER | DT_VCENTER);
+    }
+    if (cfg.show_speed) {
+        char sp[8];
+        gfx_disc(30.5f, y - 25.5f, 22, 0x0000, 6);
+        gfx_disc(30, y - 28.0f, 21, C_CARD, 29);
+        block(8, y - 50, 44, 44);
+        snprintf(sp, sizeof sp, "%d", (int) (g_gps.speed * 3.6f + 0.5f));
+        text(8, y - 47, 44, 26, f_bold, rgb(255, 255, 255), sp, DT_CENTER | DT_VCENTER);
+        text(8, y - 25, 44, 12, f_tiny, rgb(150, 158, 170), "km/h", DT_CENTER | DT_VCENTER);
+    }
+}
+
+/* the road being driven, in a pill at the bottom */
+static void draw_street_pill(void)
+{
+    const step_t *cur = &g_route->steps[g_guide.step];
+    char shield[16];
+    int x0 = 218, span = W - 56 - x0, sw, tw, w;
+    first_ref(cur->ref, shield, sizeof shield);
+    if (!cur->name[0] && !shield[0]) return;
+    sw = shield[0] ? draw_shield(0, 0, 0, shield, 0) + 6 : 0;
+    tw = cur->name[0] ? text_w(f_small, cur->name) : 0;
+    w = sw + tw + 22;
+    if (w > span) w = span;
+    {
+        int x = x0 + (span - w) / 2, y = H - 40;
+        gfx_rrect(x + 1, y + 2, w, 28, 14, 0x0000, 6);
+        gfx_rrect(x, y, w, 28, 14, g_night ? gfx_rgb(40, 44, 52) : gfx_rgb(250, 250, 250), 30);
+        block(x, y, w, 28);
+        shield_line(x + 11, y, w - 22, 28, f_small, g_night ? rgb(235, 235, 235) : rgb(30, 32, 36), shield, cur->name, 1);
+    }
+}
+
+static void pill(int cx, int y, const char *msg, uint16_t bg, COLORREF fg)
+{
+    int w = text_w(f_small, msg) + 28;
+    if (w > W - 120) w = W - 120;
+    gfx_rrect(cx - w / 2 + 1, y + 2, w, 28, 14, 0x0000, 6);
+    gfx_rrect(cx - w / 2, y, w, 28, 14, bg, 30);
+    text(cx - w / 2 + 12, y, w - 24, 28, f_small, fg, msg, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+}
+
 static void draw_map_screen(void)
 {
     char buf[200];
+    int sx, sy;
     set_view_frame();
     draw_map();
     draw_route();
-    if (g_route) dot(g_route->wx[g_route->npts - 1], g_route->wy[g_route->npts - 1], 7, rgb(220, 40, 40), rgb(255, 255, 255));
+    if (g_route) dot(g_route->wx[g_route->npts - 1], g_route->wy[g_route->npts - 1], 8, gfx_rgb(226, 44, 44), C_WHITE);
     if (g_guiding && g_guide.next >= 0) {
         const step_t *n = &g_route->steps[g_guide.next];
-        dot(g_route->wx[n->pt], g_route->wy[n->pt], 5, rgb(255, 255, 255), rgb(18, 60, 160));
+        dot(g_route->wx[n->pt], g_route->wy[n->pt], 6, C_WHITE, gfx_rgb(14, 70, 190));
     }
-    if (g_pin) dot(pin_wx, pin_wy, 7, rgb(255, 150, 0), rgb(255, 255, 255));
-    draw_car();
+    if (g_pin) dot(pin_wx, pin_wy, 8, gfx_rgb(255, 150, 0), C_WHITE);
+    w2s(p_wx, p_wy, &sx, &sy);
+    gfx_puck((float) sx, (float) sy, p_heading - v_rot, g_gps.valid ? C_BLUE : gfx_rgb(140, 140, 140));
 
-    /* top panel: next manoeuvre */
-    if (g_guiding && g_route) {
-        const step_t *n = g_guide.next >= 0 ? &g_route->steps[g_guide.next] : NULL;
-        int off = g_guide.snap.lateral > 50;
-        fill(0, 0, W, 54, rgb(20, 24, 28));
-        if (off) {
-            text(10, 0, W - 20, 54, f_med, rgb(255, 200, 80), g_req_busy ? "Recalculating the route..." : "Off the route", DT_VCENTER);
-        } else if (g_guide.arrived) {
-            draw_arrow(28, 26, 48, M_ARRIVE, 0, 0, rgb(255, 255, 255));
-            text(60, 0, W - 64, 30, f_big, rgb(255, 255, 255), "Arrived", DT_VCENTER);
-            text(60, 29, W - 64, 24, f_med, rgb(200, 215, 230), g_route->dname, DT_VCENTER | DT_END_ELLIPSIS);
-        } else if (n) {
-            char d[24], t[200];
-            int chain = -1;
-            for (int j = g_guide.next + 1; j < g_route->nsteps; j++)
-                if (step_spoken(&g_route->steps[j])) { if (g_route->steps[j].at - n->at < 150) chain = j; break; }
-            draw_arrow(28, 26, 48, n->type, n->mod, n->exit, rgb(255, 255, 255));
-            fmt_dist(g_guide.to_next, d, sizeof d);
-            step_text(n, t, sizeof t);
-            text(60, 0, 200, 30, f_big, rgb(255, 255, 255), d, DT_VCENTER);
-            text(60, 29, W - 64 - (chain >= 0 ? 44 : 0), 24, f_med, rgb(200, 215, 230), t, DT_VCENTER | DT_END_ELLIPSIS);
-            if (chain >= 0) {
-                const step_t *c = &g_route->steps[chain];
-                fill(W - 44, 4, 40, 46, rgb(40, 46, 54));
-                draw_arrow(W - 24, 24, 30, c->type, c->mod, c->exit, rgb(200, 215, 230));
-            }
-            if (g_guide.to_next < 900) draw_lanes(n);
-        }
-    }
+    if (cfg.attribution[0])
+        text(W - 250, 0, 246, 13, f_tiny, g_night ? rgb(150, 150, 150) : rgb(70, 70, 70), cfg.attribution, DT_RIGHT | DT_VCENTER);
 
-    /* bottom bar */
-    fill(0, H - 30, W, 30, rgb(20, 24, 28));
-    button(B_MENU, 0, H - 30, 58, 30, "Menu", f_small, 1);
     if (g_guiding && g_route) {
-        SYSTEMTIME st;
-        int secs = (int) g_guide.remain_s, mins;
-        char d[24];
-        GetLocalTime(&st);
-        mins = st.wHour * 60 + st.wMinute + (secs + 30) / 60;
-        fmt_dist(g_guide.remain_m, d, sizeof d);
-        snprintf(buf, sizeof buf, "%02d:%02d    %s    %d:%02d h", (mins / 60) % 24, mins % 60, d, secs / 3600, (secs / 60) % 60);
-        text(68, H - 30, 270, 30, f_med, rgb(255, 255, 255), buf, DT_VCENTER);
-        snprintf(buf, sizeof buf, "%d km/h", (int) (g_gps.speed * 3.6f + 0.5f));
-        text(W - 110, H - 30, 104, 30, f_med, rgb(200, 215, 230), buf, DT_VCENTER | DT_RIGHT);
+        draw_turn_card();
+        draw_arrival_card();
+        if (!g_guide.arrived) draw_street_pill();
     } else if (g_pin) {
-        button(B_GO, W - 124, H - 30, 124, 30, "Navigate here", f_small, 1);
-        button(B_NOPIN, W - 124 - 60, H - 30, 58, 30, "Clear", f_small, 1);
+        button(B_GO, W / 2 - 110, H - 48, 150, 40, "Navigate here", f_med, 1);
+        button(B_NOPIN, W / 2 + 46, H - 48, 70, 40, "Clear", f_small, 1);
+        block(W / 2 - 110, H - 48, 226, 40);
     } else {
         int q, mem, net, disk;
         tiles_stats(&q, &mem, &net, &disk);
-        if (g_gps.valid) snprintf(buf, sizeof buf, "GPS %d sats  %.4f %.4f  z%d%s", g_gps.sats, p_lat, p_lon, v_zoom, q ? "  loading" : "");
-        else snprintf(buf, sizeof buf, "No GPS fix  z%d%s", v_zoom, q ? "  loading" : "");
-        text(68, H - 30, W - 72, 30, f_small, rgb(200, 215, 230), buf, DT_VCENTER | DT_END_ELLIPSIS);
+        if (g_gps.valid) snprintf(buf, sizeof buf, "GPS %d sats   %.4f  %.4f%s", g_gps.sats, p_lat, p_lon, q ? "   loading" : "");
+        else snprintf(buf, sizeof buf, "No GPS fix%s", q ? "   loading" : "");
+        card(6, H - 36, text_w(f_small, buf) + 24, 30, 12);
+        text(18, H - 36, W - 80, 30, f_small, rgb(200, 210, 222), buf, DT_VCENTER);
     }
 
-    /* map buttons */
+    /* round buttons on the right: zoom, back to the car, menu */
     {
-        int by = g_guiding ? 62 : 8;
-        button(B_ZIN, W - 44, by, 40, 40, "+", f_big, 1);
-        button(B_ZOUT, W - 44, by + 44, 40, 40, "-", f_big, 1);
-        if (!v_follow || v_userzoom) button(B_CENTER, W - 44, by + 88, 40, 40, "O", f_med, 1);
+        int bx = W - 28, by = 96;
+        map_button(B_ZIN, bx, by);
+        gfx_line(bx - 8.0f, (float) by, bx + 8.0f, (float) by, 3, C_WHITE, 32);
+        gfx_line((float) bx, by - 8.0f, (float) bx, by + 8.0f, 3, C_WHITE, 32);
+        map_button(B_ZOUT, bx, by + 46);
+        gfx_line(bx - 8.0f, by + 46.0f, bx + 8.0f, by + 46.0f, 3, C_WHITE, 32);
+        if (!v_follow || v_userzoom) {
+            float p[8] = { bx + 0.0f, by + 46 - 9.0f - 46 + 92, bx + 7.5f, by + 92 + 7.0f, bx + 0.0f, by + 92 + 3.0f, bx - 7.5f, by + 92 + 7.0f };
+            map_button(B_CENTER, bx, by + 92);
+            gfx_poly(p, 4, C_BLUE, 32);
+        }
+        map_button(B_MENU, bx, H - 28);
+        for (int i = -1; i <= 1; i++) gfx_line(bx - 8.0f, H - 28 + i * 6.0f, bx + 8.0f, H - 28 + i * 6.0f, 2.6f, C_WHITE, 32);
     }
-    if (net_fail_streak >= 3) {
-        fill(4, g_guiding ? 58 : 4, 76, 20, rgb(170, 30, 30));
-        text(4, g_guiding ? 58 : 4, 76, 20, f_small, rgb(255, 255, 255), "no data link", DT_CENTER | DT_VCENTER);
-    }
-    if (g_req_busy && !(g_guiding && g_guide.snap.lateral > 50)) {
-        fill(W / 2 - 110, H - 64, 220, 26, rgb(20, 24, 28));
-        text(W / 2 - 110, H - 64, 220, 26, f_small, rgb(255, 255, 255), "Calculating the route...", DT_CENTER | DT_VCENTER);
-    } else if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0) {
-        fill(20, H - 66, W - 40, 28, rgb(20, 24, 28));
-        text(24, H - 66, W - 48, 28, f_small, rgb(255, 230, 150), g_toast, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
-    }
+    if (net_fail_streak >= 3) pill(W - 110, 16, "no data link", gfx_rgb(190, 36, 36), rgb(255, 255, 255));
+    if (g_req_busy && !(g_guiding && g_guide.snap.lateral > 50))
+        pill(W / 2, H - 92, "Calculating the route...", C_CARD, rgb(255, 255, 255));
+    else if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0)
+        pill(W / 2, H - 92, g_toast, C_CARD, rgb(255, 228, 150));
 }
 
 static void draw_menu(void)
 {
     static const int ids[10] = { M_DEST, M_STOP, M_OVERVIEW, M_STEPS, M_REPEAT, M_VOICE, M_NIGHT, M_HEAD, M_BACK, M_EXIT };
     const char *label[10] = { "Enter destination", "Stop guidance", "Route overview", "Instructions", "Repeat instruction",
-                              cfg.voice ? "Voice: on" : "Voice: off", cfg.night ? "Colours: night" : "Colours: day",
+                              cfg.voice ? "Voice: on" : "Voice: off",
+                              cfg.night == 2 ? "Colours: automatic" : cfg.night ? "Colours: night" : "Colours: day",
                               cfg.heading_up ? "Map: heading up" : "Map: north up", "Back to the map", "Exit" };
     fill(0, 0, W, H, rgb(12, 14, 18));
-    text(10, 0, W - 20, 30, f_med, rgb(200, 215, 230), "Navigation  " NAV_VERSION, DT_VCENTER);
+    text(12, 0, W - 24, 30, f_bold, rgb(200, 210, 222), "Navigation", DT_VCENTER);
     for (int i = 0; i < 10; i++) {
         int needs_route = ids[i] == M_STOP || ids[i] == M_REPEAT || ids[i] == M_OVERVIEW || ids[i] == M_STEPS;
-        button(ids[i], 6 + (i % 2) * (W / 2), 32 + (i / 2) * 48, W / 2 - 12, 44, label[i], f_med, !needs_route || g_guiding);
+        button(ids[i], 6 + (i % 2) * (W / 2), 32 + (i / 2) * 48, W / 2 - 12, 43, label[i], f_med, !needs_route || g_guiding);
     }
 }
 
@@ -517,24 +615,24 @@ static void draw_steps(void)
 {
     const route_t *r = g_route;
     int shown = 0, idx = 0, per = 5;
-    char buf[260], d[24];
+    char buf[260], d[24], shield[16];
     fill(0, 0, W, H, rgb(12, 14, 18));
     if (!r) { g_screen = SCR_MAP; return; }
     fmt_dist(r->dist, d, sizeof d);
     snprintf(buf, sizeof buf, "%s   %s   %d:%02d h", r->dname[0] ? r->dname : "Route", d, (int) r->dur / 3600, ((int) r->dur / 60) % 60);
-    text(8, 0, W - 16, 28, f_med, rgb(200, 215, 230), buf, DT_VCENTER | DT_END_ELLIPSIS);
+    text(10, 0, W - 20, 28, f_bold, rgb(200, 210, 222), buf, DT_VCENTER | DT_END_ELLIPSIS);
     for (int i = 1; i < r->nsteps; i++) {
         const step_t *st = &r->steps[i];
         if (!step_spoken(st)) continue;
         if (idx++ < g_steps_page * per) continue;
         if (shown == per) { shown++; break; }
         int y = 30 + shown * 41;
-        fill(4, y, W - 8, 39, rgb(28, 32, 38));
-        draw_arrow(26, y + 19, 34, st->type, st->mod, st->exit, rgb(255, 255, 255));
+        gfx_rrect(4, y, W - 8, 39, 9, gfx_rgb(30, 34, 40), 32);
+        glyph(28, y + 19, 36, st, C_WHITE);
         fmt_dist(st->at, d, sizeof d);
-        text(52, y, 78, 39, f_med, rgb(255, 255, 255), d, DT_VCENTER);
-        step_text(st, buf, sizeof buf);
-        text(132, y, W - 140, 39, f_small, rgb(200, 215, 230), buf, DT_VCENTER | DT_END_ELLIPSIS);
+        text(54, y, 78, 39, f_bold, rgb(255, 255, 255), d, DT_VCENTER);
+        step_label(st, shield, sizeof shield, buf, sizeof buf);
+        shield_line(134, y, W - 146, 39, f_med, rgb(200, 210, 222), shield, buf, 0);
         shown++;
     }
     button(S_BACK, 4, H - 34, 110, 32, "Back", f_small, 1);
@@ -549,39 +647,39 @@ static void draw_keys(void)
     char t[300];
     int kw = W / 10, kh = 45;
     fill(0, 0, W, H, rgb(12, 14, 18));
-    fill(4, 4, W - 8, 38, rgb(240, 240, 240));
+    gfx_rrect(4, 4, W - 8, 38, 9, gfx_rgb(244, 244, 244), 32);
     to_utf8(g_text, t, sizeof t - 2);
     strcat(t, "_");
-    text(10, 4, W - 20, 38, f_med, rgb(0, 0, 0), t[1] ? t : "Destination: address or place_", DT_VCENTER);
+    text(14, 4, W - 28, 38, f_med, t[1] ? rgb(0, 0, 0) : rgb(120, 120, 120), t[1] ? t : "Address or place", DT_VCENTER);
     for (int r = 0; r < 3; r++) {
         const char *row = k_rows[g_keys_sym][r];
         int n = (int) strlen(row), x0 = (W - n * kw) / 2 - (r == 2 ? kw / 2 : 0);
         for (int i = 0; i < n; i++) {
             char l[2] = { row[i], 0 };
-            button(K_KEY + (unsigned char) row[i], x0 + i * kw, 46 + r * kh, kw - 2, kh - 2, l, f_med, 1);
+            button(K_KEY + (unsigned char) row[i], x0 + i * kw, 46 + r * kh, kw - 3, kh - 3, l, f_med, 1);
         }
-        if (r == 2) button(K_BKSP, x0 + n * kw, 46 + r * kh, kw - 2, kh - 2, "<", f_med, 1);
+        if (r == 2) button(K_BKSP, x0 + n * kw, 46 + r * kh, kw - 3, kh - 3, "<", f_med, 1);
     }
-    button(K_CANCEL, 2, 46 + 3 * kh, 80, kh - 2, "Cancel", f_small, 1);
-    button(K_SYM, 84, 46 + 3 * kh, 60, kh - 2, g_keys_sym ? "ABC" : "123", f_small, 1);
-    button(K_SPACE, 146, 46 + 3 * kh, 200, kh - 2, "space", f_small, 1);
-    button(K_SEARCH, 348, 46 + 3 * kh, W - 350, kh - 2, "Search", f_med, g_text[0] != 0);
-    if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0)
-        text(10, H - 44, W - 20, 40, f_small, rgb(255, 230, 150), g_toast, DT_VCENTER | DT_END_ELLIPSIS);
+    button(K_CANCEL, 2, 46 + 3 * kh, 80, kh - 3, "Cancel", f_small, 1);
+    button(K_SYM, 85, 46 + 3 * kh, 60, kh - 3, g_keys_sym ? "ABC" : "123", f_small, 1);
+    button(K_SPACE, 148, 46 + 3 * kh, 198, kh - 3, "space", f_small, 1);
+    button(K_SEARCH, 349, 46 + 3 * kh, W - 351, kh - 3, "Search", f_med, g_text[0] != 0);
+    if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0) pill(W / 2, 8, g_toast, gfx_rgb(120, 40, 40), rgb(255, 255, 255));
 }
 
 static void draw_results(void)
 {
     fill(0, 0, W, H, rgb(12, 14, 18));
-    text(10, 0, W - 20, 30, f_med, rgb(200, 215, 230), g_nplaces ? "Choose a destination" : "Searching...", DT_VCENTER);
+    text(12, 0, W - 24, 30, f_bold, rgb(200, 210, 222), g_nplaces ? "Choose a destination" : "Searching...", DT_VCENTER);
     for (int i = 0; i < g_nplaces; i++)
-        button(R_PLACE + i, 4, 32 + i * 40, W - 8, 38, g_places[i].name, f_small, 1);
-    button(R_CANCEL, 4, H - 36, 120, 34, "Cancel", f_small, 1);
+        button(R_PLACE + i, 4, 32 + i * 40, W - 8, 37, g_places[i].name, f_small, 1);
+    button(R_CANCEL, 4, H - 36, 120, 33, "Cancel", f_small, 1);
 }
 
 static void render(void)
 {
-    g_nbtn = 0;
+    g_nbtn = 0; g_nblk = 0;
+    gfx_target(g_fb, W, H);
     switch (g_screen) {
     case SCR_MENU: draw_menu(); break;
     case SCR_KEYS: draw_keys(); break;
@@ -747,7 +845,7 @@ static void on_gps(void)
     if (!g_gps.valid) { InvalidateRect(g_wnd, NULL, FALSE); return; }
     p_lat = g_gps.lat; p_lon = g_gps.lon; p_heading = g_gps.heading;
     world_from_ll(p_lat, p_lon, &p_wx, &p_wy);
-    g_gps_count++;
+    if (++g_gps_count == 2) update_night();
     if (g_guiding && g_route) {
         utter_t u;
         int fl = guide_update(&g_guide, p_lat, p_lon, g_gps.speed, &u);
@@ -807,6 +905,27 @@ void app_steps_text(char *out, int len)
     }
 }
 
+/* day or night colours: fixed, or by the sun at the car's position */
+static void update_night(void)
+{
+    int n = cfg.night == 1;
+    if (cfg.night == 2) {
+        /* the receiver's UTC is right wherever the clock and time zone are set */
+        if (g_gps.year) n = sun_is_down(p_lat, p_lon, g_gps.year, g_gps.month, g_gps.day, g_gps.hour, g_gps.minute);
+        else {
+            SYSTEMTIME st;
+            GetSystemTime(&st);
+            n = sun_is_down(p_lat, p_lon, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+        }
+    }
+    if (n != g_night) {
+        g_night = n;
+        tiles_flush();
+        nlog("colours: %s", n ? "night" : "day");
+        InvalidateRect(g_wnd, NULL, FALSE);
+    }
+}
+
 /* ---- input ------------------------------------------------------------------- */
 static int hit(int x, int y)
 {
@@ -853,7 +972,7 @@ static void click(int id)
     case M_DEST: g_text[0] = 0; g_keys_sym = 0; g_toast[0] = 0; g_screen = SCR_KEYS; break;
     case M_STOP: stop_guidance(); g_screen = SCR_MAP; break;
     case M_VOICE: cfg.voice = !cfg.voice; break;
-    case M_NIGHT: cfg.night = !cfg.night; tiles_flush(); break;
+    case M_NIGHT: cfg.night = cfg.night == 2 ? 0 : cfg.night == 0 ? 1 : 2; update_night(); break;
     case M_HEAD: cfg.heading_up = !cfg.heading_up; break;
     case M_REPEAT: if (g_last_utter.nclips) voice_say(&g_last_utter); g_screen = SCR_MAP; break;
     case M_BACK: g_screen = SCR_MAP; break;
@@ -890,7 +1009,10 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: InvalidateRect(w, NULL, FALSE); return 0;
+    case WM_TIMER:
+        if (++g_ticks % 20 == 1) update_night();
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
     case WM_APP_TILE: InvalidateRect(w, NULL, FALSE); return 0;
     case WM_APP_GPS: on_gps(); return 0;
     case WM_APP_ROUTE: on_route((int) wp, (rres_t *) lp); return 0;
@@ -920,7 +1042,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         SetCapture(w);
         g_down_x = x; g_down_y = y; g_panned = 0;
         g_down_btn = hit(x, y);
-        g_drag = g_down_btn < 0 && g_screen == SCR_MAP && y < H - 30 && !(g_guiding && y < 54);
+        g_drag = g_down_btn < 0 && g_screen == SCR_MAP;
+        for (int i = 0; i < g_nblk; i++)
+            if (x >= g_blk[i].left && x < g_blk[i].right && y >= g_blk[i].top && y < g_blk[i].bottom) g_drag = 0;
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
@@ -964,8 +1088,8 @@ static HFONT font(int height, int bold)
     memset(&lf, 0, sizeof lf);
     lf.lfHeight = -height;
     lf.lfWeight = bold ? FW_BOLD : FW_NORMAL;
-    lf.lfQuality = DEFAULT_QUALITY;
-    wcscpy(lf.lfFaceName, L"Tahoma");
+    lf.lfQuality = ANTIALIASED_QUALITY;
+    to_wide(cfg.font_face, lf.lfFaceName, LF_FACESIZE);
     return CreateFontIndirectW(&lf);
 }
 
@@ -1007,7 +1131,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     }
     if (!g_dib || !g_fb || !g_map) { nlog("no frame buffer"); return 1; }
     SelectObject(g_dc, g_dib);
-    f_small = font(13, 0); f_med = font(17, 0); f_big = font(25, 1);
+    if (cfg.font_file[0]) {
+        wchar_t wf[MAX_PATH];
+        to_wide(cfg.font_file, wf, MAX_PATH);
+        if (!AddFontResourceW(wf)) nlog("font file %s not loaded", cfg.font_file);
+    }
+    f_tiny = font(11, 1); f_small = font(14, 0); f_med = font(17, 0); f_bold = font(17, 1);
+    f_num = font(21, 1); f_big = font(31, 1);
 
     p_lat = cfg.home_lat; p_lon = cfg.home_lon;
     world_from_ll(p_lat, p_lon, &p_wx, &p_wy);
@@ -1019,6 +1149,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     gps_init(g_wnd);
     httpd_init(g_wnd);
     appcom_init(g_wnd);
+    update_night();
     SetTimer(g_wnd, 1, 1000, NULL);
     SetForegroundWindow(g_wnd);
     UpdateWindow(g_wnd);

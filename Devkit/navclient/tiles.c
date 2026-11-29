@@ -141,14 +141,20 @@ void tiles_stats(int *q, int *mem, int *net, int *disk)
     *mem = m; *net = g_from_net; *disk = g_from_disk;
 }
 
-static void tile_path(wchar_t *out, int z, int x, int y, int mkdirs)
+/* files are kept per tile source: cache\<hash of the URL template>\z\x\y.png,
+ * so switching the map style or having a night style never mixes tiles */
+static void tile_path(wchar_t *out, int night_style, int z, int x, int y, int mkdirs)
 {
+    const char *url = night_style ? cfg.tile_url_night : cfg.tile_url;
+    unsigned hash = 2166136261u;
+    for (; *url; url++) hash = (hash ^ (unsigned char) *url) * 16777619u;
     if (mkdirs) {
         CreateDirectoryW(cfg.cache_dir, NULL);
-        wsprintfW(out, L"%s\\%d", cfg.cache_dir, z); CreateDirectoryW(out, NULL);
-        wsprintfW(out, L"%s\\%d\\%d", cfg.cache_dir, z, x); CreateDirectoryW(out, NULL);
+        wsprintfW(out, L"%s\\%08x", cfg.cache_dir, hash); CreateDirectoryW(out, NULL);
+        wsprintfW(out, L"%s\\%08x\\%d", cfg.cache_dir, hash, z); CreateDirectoryW(out, NULL);
+        wsprintfW(out, L"%s\\%08x\\%d\\%d", cfg.cache_dir, hash, z, x); CreateDirectoryW(out, NULL);
     }
-    wsprintfW(out, L"%s\\%d\\%d\\%d.png", cfg.cache_dir, z, x, y);
+    wsprintfW(out, L"%s\\%08x\\%d\\%d\\%d.png", cfg.cache_dir, hash, z, x, y);
 }
 
 static char *read_all(const wchar_t *path, int *len)
@@ -175,28 +181,40 @@ static inline void night(int *r, int *g, int *b)
     *r = (*r + k) * 7 / 8; *g = (*g + k) * 7 / 8; *b = (*b + k) * 7 / 8 + 8;
 }
 
-static int decode(const char *data, int len, uint16_t *out)
+/* decode into a size x size RGB565 image (256, or 512 for double-size tiles);
+ * smaller sources are enlarged with bilinear filtering, larger ones sampled */
+static int decode(const char *data, int len, uint16_t *out, int size, int recolour)
 {
     int w, h, comp;
     unsigned char *rgb = stbi_load_from_memory((const unsigned char *) data, len, &w, &h, &comp, 3);
     if (!rgb) return 0;
     if (w < 16 || h < 16) { stbi_image_free(rgb); return 0; }
-    for (int y = 0; y < TILE; y++) {
-        const unsigned char *row = rgb + (size_t) (y * h / TILE) * w * 3;
-        for (int x = 0; x < TILE; x++) {
-            const unsigned char *p = row + (x * w / TILE) * 3;
-            int r = p[0], g = p[1], b = p[2];
-            if (cfg.night) night(&r, &g, &b);
-            out[y * TILE + x] = (uint16_t) (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    for (int y = 0; y < size; y++) {
+        int fy = (int) (((int64_t) y * h << 8) / size), y0 = fy >> 8, wy = fy & 255, y1 = y0 + 1 < h ? y0 + 1 : y0;
+        const unsigned char *r0 = rgb + (size_t) y0 * w * 3, *r1 = rgb + (size_t) y1 * w * 3;
+        for (int x = 0; x < size; x++) {
+            int r, g, b;
+            if (w >= size) {
+                const unsigned char *p = r0 + (x * w / size) * 3;
+                r = p[0]; g = p[1]; b = p[2];
+            } else {
+                int fx = (x * w << 8) / size, x0 = fx >> 8, wx = fx & 255, x1 = x0 + 1 < w ? x0 + 1 : x0;
+                const unsigned char *a = r0 + x0 * 3, *bq = r0 + x1 * 3, *c = r1 + x0 * 3, *d = r1 + x1 * 3;
+                int w00 = (256 - wx) * (256 - wy), w10 = wx * (256 - wy), w01 = (256 - wx) * wy, w11 = wx * wy;
+                r = (a[0] * w00 + bq[0] * w10 + c[0] * w01 + d[0] * w11) >> 16;
+                g = (a[1] * w00 + bq[1] * w10 + c[1] * w01 + d[1] * w11) >> 16;
+                b = (a[2] * w00 + bq[2] * w10 + c[2] * w01 + d[2] * w11) >> 16;
+            }
+            if (recolour) night(&r, &g, &b);
+            out[y * size + x] = (uint16_t) (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
         }
     }
     stbi_image_free(rgb);
     return 1;
 }
 
-static void build_url(char *url, int n, int z, int x, int y)
+static void build_url(char *url, int n, const char *t, int z, int x, int y)
 {
-    const char *t = cfg.tile_url;
     int o = 0;
     while (*t && o < n - 16) {
         if (!strncmp(t, "{z}", 3)) { o += sprintf(url + o, "%d", z); t += 3; }
@@ -207,15 +225,30 @@ static void build_url(char *url, int n, int z, int x, int y)
     url[o] = 0;
 }
 
+static void mem_store(int z, int x, int y, const uint16_t *src, int stride)
+{
+    mtile_t *slot = mem_find(z, x, y);
+    for (int i = 0; i < g_nmem && !slot; i++)
+        if (!g_mem[i].used) slot = &g_mem[i];
+    if (!slot) {
+        slot = &g_mem[0];
+        for (int i = 1; i < g_nmem; i++)
+            if (g_mem[i].stamp < slot->stamp) slot = &g_mem[i];
+    }
+    for (int r = 0; r < TILE; r++) memcpy(slot->px + r * TILE, src + r * stride, TILE * 2);
+    slot->z = z; slot->x = x; slot->y = y; slot->used = 1; slot->stamp = ++g_clock;
+}
+
 static DWORD WINAPI worker(LPVOID arg)
 {
     int me = (int) (INT_PTR) arg;
-    uint16_t *scratch = malloc(TILE * TILE * 2);
+    uint16_t *scratch = malloc(TILE * TILE * 2 * 4);
     for (;;) {
         req_t r;
         wchar_t path[MAX_PATH];
         char *data = NULL;
-        int len = 0, from_net = 0, ok = 0;
+        int len = 0, from_net = 0, ok = 0, have;
+        int night_style, recolour, sc, sz, sx, sy;
 
         EnterCriticalSection(&g_lock);
         if (g_qn == 0) {
@@ -225,19 +258,27 @@ static DWORD WINAPI worker(LPVOID arg)
         }
         r = g_q[--g_qn];
         g_active[me] = r;
+        have = mem_find(r.z, r.x, r.y) != NULL;         /* a sibling's load may have brought it */
         LeaveCriticalSection(&g_lock);
+        if (have) goto done;
 
-        tile_path(path, r.z, r.x, r.y, 0);
+        night_style = g_night && cfg.tile_url_night[0];
+        recolour = g_night && !cfg.tile_url_night[0];
+        /* double size: the tile shown at zoom z is a quarter of the source tile at z - 1 */
+        sc = cfg.tile_scale == 2 && r.z > 0 ? 2 : 1;
+        sz = r.z - (sc == 2); sx = r.x >> (sc == 2); sy = r.y >> (sc == 2);
+
+        tile_path(path, night_style, sz, sx, sy, 0);
         if (r.prefetch && GetFileAttributesW(path) != 0xFFFFFFFF) goto done;     /* already on flash */
         data = read_all(path, &len);
         if (!data) {
             char url[400];
             http_resp_t resp;
-            build_url(url, sizeof url, r.z, r.x, r.y);
+            build_url(url, sizeof url, night_style ? cfg.tile_url_night : cfg.tile_url, sz, sx, sy);
             if (http_get(url, &resp) == 0 && resp.status == 200 && resp.len > 32) {
                 HANDLE h;
                 data = resp.body; len = resp.len; from_net = 1;
-                tile_path(path, r.z, r.x, r.y, 1);
+                tile_path(path, night_style, sz, sx, sy, 1);
                 h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
                 if (h != INVALID_HANDLE_VALUE) {
                     DWORD w;
@@ -246,7 +287,7 @@ static DWORD WINAPI worker(LPVOID arg)
                 }
                 InterlockedIncrement(&g_from_net);
             } else {
-                if (resp.body) { nlog("tile %d/%d/%d: HTTP %d", r.z, r.x, r.y, resp.status); free(resp.body); }
+                if (resp.body) { nlog("tile %d/%d/%d: HTTP %d", sz, sx, sy, resp.status); free(resp.body); }
                 EnterCriticalSection(&g_lock);
                 g_bad[g_badpos].z = r.z; g_bad[g_badpos].x = r.x; g_bad[g_badpos].y = r.y;
                 g_bad[g_badpos].tick = GetTickCount() | 1;
@@ -256,19 +297,23 @@ static DWORD WINAPI worker(LPVOID arg)
         } else InterlockedIncrement(&g_from_disk);
 
         if (data && !r.prefetch) {
-            ok = decode(data, len, scratch);
+            ok = decode(data, len, scratch, TILE * sc, recolour);
             if (!ok && !from_net) DeleteFileW(path);            /* damaged cache file */
-            if (ok) {
-                mtile_t *slot = NULL;
+            /* the style may have changed while loading; then the pixels are stale */
+            if (ok && night_style == (g_night && cfg.tile_url_night[0]) && recolour == (g_night && !cfg.tile_url_night[0])) {
                 EnterCriticalSection(&g_lock);
-                for (int i = 0; i < g_nmem; i++) {
-                    if (!g_mem[i].used) { slot = &g_mem[i]; break; }
-                    if (!slot || g_mem[i].stamp < slot->stamp) slot = &g_mem[i];
+                if (sc == 1) mem_store(r.z, r.x, r.y, scratch, TILE);
+                else {
+                    /* the requested quarter last, so it is the freshest of the four */
+                    for (int q = 0; q < 4; q++) {
+                        int qx = (sx << 1) + (q & 1), qy = (sy << 1) + (q >> 1);
+                        if (qx == r.x && qy == r.y) continue;
+                        mem_store(r.z, qx, qy, scratch + (q >> 1) * TILE * (TILE * 2) + (q & 1) * TILE, TILE * 2);
+                    }
+                    mem_store(r.z, r.x, r.y, scratch + (r.y & 1) * TILE * (TILE * 2) + (r.x & 1) * TILE, TILE * 2);
                 }
-                memcpy(slot->px, scratch, TILE * TILE * 2);
-                slot->z = r.z; slot->x = r.x; slot->y = r.y; slot->used = 1; slot->stamp = ++g_clock;
                 LeaveCriticalSection(&g_lock);
-            }
+            } else ok = 0;
         }
         free(data);
 done:

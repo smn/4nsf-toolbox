@@ -74,7 +74,7 @@ $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 # bin/NavClient/ is the folder to copy into \My Flash Disk\Apps on the device
 NAV := navclient
 NAV_SRC := $(NAV)/main.c $(NAV)/util.c $(NAV)/net.c $(NAV)/tiles.c $(NAV)/gps.c $(NAV)/voice.c \
-           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c
+           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
 NAV_OUT := $(BIN)/NavClient
 
 navclient:
@@ -85,18 +85,29 @@ navclient:
 $(NAV_OUT):
 	mkdir -p $(NAV_OUT)
 
-$(NAV_OUT)/navclient.exe: $(NAV_SRC) $(NAV)/nav.h $(NAV)/navcore.h $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(NAV_OUT)
+$(NAV_OUT)/navclient.exe: $(NAV_SRC) $(NAV)/nav.h $(NAV)/navcore.h $(NAV)/gfx.h $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(NAV_OUT)
 	$(CC) $(CFLAGS) -Wno-format-truncation -Wno-stringop-truncation $(MBEDTLS_CFLAGS) -Ilib/stb $(LDFLAGS) -o $@ $(NAV_SRC) $(BIN)/ca_bundle.c $(MBEDTLS_LIB) -lws2
 	$(STRIP) $@
 
-navclient-files: | $(NAV_OUT)
+navclient-files: $(NAV_OUT)/voice/arrive.wav | $(NAV_OUT)
 	cp $(NAV)/navclient.ini $(NAV)/NgAppInfo.xml $(NAV)/icon_navclient-app.png $(NAV_OUT)/
-	@if command -v espeak-ng >/dev/null; then $(NAV)/mkvoice.sh $(NAV_OUT)/voice; \
-	 else echo "espeak-ng not installed: no voice clips (apt install espeak-ng)"; fi
 
-# the portable core (JSON, route, guidance) on the host, against a live OSRM route
+# the voice clips are rendered once; "make navclient-voice" renders them again,
+# e.g. PIPER_MODEL=en_GB-alba-medium.onnx make navclient-voice for the neural voice
+$(NAV_OUT)/voice/arrive.wav: | $(NAV_OUT)
+	@if [ -n "$$PIPER_MODEL" ] || command -v espeak-ng >/dev/null; then $(NAV)/mkvoice.sh $(NAV_OUT)/voice; \
+	 else echo "no voice clips: install espeak-ng, or set PIPER_MODEL (see navclient/mkvoice.sh)"; fi
+
+navclient-voice: | $(NAV_OUT)
+	$(NAV)/mkvoice.sh $(NAV_OUT)/voice
+
+# the portable core (JSON, route, guidance) on the host, against a live OSRM route,
+# and a picture of the pictograms and cards (PPM) to judge the drawing code
 navclient-test:
 	$(NAV)/test/run.sh
+	cc -O1 -Wall -o $(BIN)/gfx_test $(NAV)/gfx.c $(NAV)/test/gfx_test.c -lm
+	$(BIN)/gfx_test $(BIN)/gfx_test.ppm
+	@echo "drawing sample: $(BIN)/gfx_test.ppm"
 
 # small guest utilities: AppCom UDP spy, kill-by-window
 tools: $(BIN)/acspy.exe $(BIN)/pskill.exe $(BIN)/acsend.exe
@@ -150,4 +161,4 @@ deploy: all
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel tools navclient navclient-files navclient-test deploy clean
+.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel tools navclient navclient-files navclient-voice navclient-test deploy clean

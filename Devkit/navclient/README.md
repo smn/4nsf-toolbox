@@ -7,14 +7,23 @@ device. There is no server of your own in between and nothing to install on
 the phone.
 
 
-Status: version 0.1, developed and verified in the emulator. It has not run
+Status: version 0.2, developed and verified in the emulator. It has not run
 on a physical unit yet; see "On the device" for what is open there.
 
 ## What it does
 
-- **Map**: raster tiles (256 px, PNG or JPEG) from any `{z}/{x}/{y}` tile
-  service, decoded with stb_image, cached on flash, drawn north-up or
-  rotated heading-up, day and night colours, pan by dragging, zoom buttons.
+- **Map**: raster tiles (256 or 512 px, PNG or JPEG) from any `{z}/{x}/{y}`
+  tile service, decoded with stb_image, cached on flash per source, drawn
+  north-up or rotated heading-up, optionally at double size, pan by
+  dragging, round zoom buttons. Day and night colours switch with the sun
+  at the car's position (from the GPS time), using a dark tile style if the
+  service has one and recolouring the day tiles if not.
+- **Look**: floating dark cards in the manner of the phone navigation
+  apps: a manoeuvre card with pictogram, distance, road shield and name,
+  lanes inside it and a "then" card below; an arrival card with time,
+  minutes and distance; a speed bubble; the current road in a pill. Route
+  line, markers and pictograms are drawn anti-aliased by `gfx.c`; the
+  roundabout pictogram shows the real exit direction and number.
 - **Routing**: any service that answers in the OSRM / Mapbox Directions v5
   format (the public OSRM demo server, Mapbox, a Valhalla or OSRM of your
   own). The route is requested from the GPS position, with the driving
@@ -26,9 +35,10 @@ on a physical unit yet; see "On the device" for what is open there.
   that follows speed and distance to the turn; off-route detection (50 m
   for four fixes) with automatic recalculation; arrival.
 - **Voice**: "In 400 metres take the exit", "Now turn left then turn
-  right", "Follow the road for 20 kilometres". Announcements are composed
-  from 48 short clips rendered once on the host with espeak-ng
-  (`mkvoice.sh`); street names are shown, not spoken.
+  right", "Follow the road for 20 kilometres". Announcements are joined
+  from 48 short clips rendered once on the build machine (`mkvoice.sh`):
+  with espeak-ng out of the box, or with a Piper neural voice, which sounds
+  natural and costs the device nothing. Street names are shown, not spoken.
 - **Destinations**: an on-screen keyboard with address search; a tap on
   the map; the phone's browser or an iOS Shortcut over HTTP; AppCom
   message 12 from the VW phone application (docs/appcom.md).
@@ -53,27 +63,41 @@ share sheet of the Maps apps.
 
 ## Map, routing and search services
 
-`navclient.ini` holds three URL templates. The defaults are the keyless
-OpenStreetMap services, good for trying things out:
+`navclient.ini` holds the URL templates. It ships with ready-made blocks;
+uncomment one.
 
-```ini
-tile_url=https://tile.openstreetmap.org/{z}/{x}/{y}.png
-route_url=https://router.project-osrm.org/route/v1/driving/{from};{to}?steps=true&geometries=polyline6&overview=full
-geocode_url=https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q={q}
-```
+| Tiles | Key | Notes |
+|---|---|---|
+| Humanitarian OpenStreetMap style | no | the default: muted colours, worldwide |
+| Standard OpenStreetMap style | no | more detail, more clutter |
+| PDOK BRT Achtergrondkaart | no | the Dutch national base map: clean, almost label-free, so nothing ends up upside down in the rotated view. Netherlands only |
+| Mapbox navigation day and night | yes | sharp 512 px tiles, a real night style |
+| MapTiler streets and streets dark | yes | |
+| TomTom basic main and night | yes | |
 
-They are run by volunteers for light use: the tile and Nominatim usage
+
+`tile_scale=2` draws the map twice as large (bigger roads and labels for
+this small screen): with a 512 px source it stays sharp, with a 256 px
+source the tiles of the zoom level below are enlarged smoothly.
+`attribution` is the credit line shown on the map; the services require it.
+
+The keyless services are run for light, personal use: their usage
 policies ask for an identifying `user_agent` (set one) and no bulk
-downloads, and the OSRM server is a demo without traffic data or any
-guarantee. For daily driving put in a provider with an API key; the
-commented examples in `navclient.ini` show Mapbox (tiles, traffic-aware
-routing in the same JSON format, search) and TomTom raster tiles. The key
-then lives in that file on the device, so restrict it in the provider's
-console. Check the provider's terms for in-car turn-by-turn use; Google's
-do not allow it.
+downloads. CARTO's basemaps, the usual suggestion for this, now need a key
+as well. Routing and search default to the public OSRM demo server (no
+traffic data, no guarantee) and Nominatim; the ini shows the Mapbox
+equivalents. A key lives in that file on the device, so restrict it in the
+provider's console, and check the provider's terms for in-car turn-by-turn
+use; Google's do not allow it.
 
 Only the OSRM / Mapbox route format is parsed. TomTom and HERE routing use
 other formats and would need a parser of their own in `route.c`.
+
+Other look-and-feel settings: `night` (auto, 0, 1), `heading_up`,
+`show_speed`, and `font_face` with an optional `font_file` to load first;
+the VW typeface that is already on the device works
+(`font_file=\My Flash Disk\NAVIGON\NeoTechVWMedium.ttf`,
+`font_face=Neo Tech VWNG`).
 
 ## Build and run
 
@@ -83,9 +107,19 @@ CEGCC=/opt/cegcc-arm make navclient      # fetches mbedTLS and stb_image, builds
 make navclient-test                      # host test of the guidance core on a real 227 km route
 ```
 
-`bin/NavClient/` is the complete app folder: `navclient.exe` (675 KB with
+`bin/NavClient/` is the complete app folder: `navclient.exe` (690 KB with
 TLS and 118 CA roots), `navclient.ini`, `NgAppInfo.xml`, the icon and
-`voice/` (1.2 MB; needs `espeak-ng` on the build machine).
+`voice/`. The clips are rendered once, with espeak-ng (1.2 MB) unless a
+Piper model is given (2.5 MB):
+
+```sh
+pip install piper-tts        # and a voice from huggingface.co/rhasspy/piper-voices
+PIPER_MODEL=en_GB-alba-medium.onnx make navclient-voice
+```
+
+`make navclient-test` also writes `bin/gfx_test.ppm`, a picture of all
+pictograms and a sample card, for working on the drawing code without the
+emulator.
 
 In the emulator (after `Emulator/build-navigon.sh`, which puts the folder
 on the disk and points it at the tunnel's proxy):
@@ -120,6 +154,10 @@ points to leave the route and see the recalculation.
 - `make navclient-test`: 53 announcements over 227 km Wolfsburg to Berlin
   at sensible distances, arrival, and a detected deviation, with
   AddressSanitizer on.
+- Version 0.2: the same route with the new look on the humanitarian and
+  PDOK maps, double-size tiles, night colours, the VW typeface, road
+  shields for motorways and provincial roads, lanes in the card, and the Piper clips
+  joined at 22 kHz.
 
 ## On the device
 
@@ -143,7 +181,7 @@ Navigation". Open questions that only a real unit can answer:
   the device to the phone; AppCom message 12 and the on-screen keyboard do
   not depend on it.
 
-## Limits of version 0.1
+## Limits of version 0.2
 
 Street names are not spoken. No traffic unless the routing service
 includes it in its durations. Metric units and English prompts only (the
@@ -152,6 +190,13 @@ favourites or history. One route, no alternatives and no via points. When
 the link drops, guidance continues on the route and the tiles it has, and
 a recalculation waits for the link.
 
+Compared with the phone apps the map still moves once per GPS fix instead
+of gliding, it is flat instead of tilted, and labels baked into raster
+tiles rotate with the map. Those are the next steps: interpolated motion,
+a perspective view, and label-free tiles with labels drawn by the client.
+Whether the processor has room for the first two has to be measured on a
+real unit.
+
 ## Source map
 
 | | |
@@ -159,10 +204,11 @@ a recalculation waits for the link.
 | `navcore.h`, `json.c`, `route.c`, `guide.c` | portable core: JSON parser, route parsing (polyline, steps, lanes), map matching, announcement scheduling, the voice clip table |
 | `test/` | host test that drives a real route through the core |
 | `net.c` | HTTP/1.1 over winsock with TLS 1.2/1.3 (mbedTLS), keep-alive connection pool, optional CONNECT proxy |
-| `tiles.c` | tile memory cache, flash cache, two loader threads, night colours |
+| `tiles.c` | tile memory cache, flash cache per source, two loader threads, double size, night style or recolouring |
 | `gps.c` | NMEA reader (RMC, GGA) |
 | `voice.c` | clip loading, joining and `waveOut` playback |
 | `search.c` | geocoding (Nominatim and GeoJSON answers) |
 | `httpd.c`, `appcom.c` | destinations from the phone and from the VW apps |
-| `main.c` | window, drawing, screens, input, routing requests |
-| `mkvoice.sh` | renders the voice clips with espeak-ng |
+| `gfx.h`, `gfx.c` | anti-aliased lines, discs, polygons, rounded cards and the manoeuvre pictograms on RGB565; portable, integer inner loops |
+| `main.c` | window, cards and screens, input, routing requests |
+| `mkvoice.sh` | renders the voice clips with espeak-ng or Piper |

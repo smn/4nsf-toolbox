@@ -195,8 +195,9 @@ goes straight out through winsock.
 
 `make navclient` builds `bin/NavClient/`, an app folder for the device's
 `Apps` directory: a map from raster tiles, routes from an OSRM or Mapbox
-compatible service, turn-by-turn guidance with lanes and voice, and
-destinations typed on the screen or sent from a phone's browser. It talks
+compatible service, turn-by-turn guidance with lanes, road shields and
+voice in the style of the phone navigation apps, and destinations typed on
+the screen or sent from a phone's browser. It talks
 to the services directly over TLS, with no server of your own. Everything
 about it, including what has and has not been verified, is in
 [navclient/README.md](navclient/README.md).

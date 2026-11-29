@@ -46,6 +46,11 @@ static void sentence(char *line)
     if (n >= 10 && !strcmp(f[0] + 3, "RMC")) {
         EnterCriticalSection(&g_lock);
         g_gps.tick = GetTickCount();
+        if (strlen(f[1]) >= 4 && strlen(f[9]) == 6) {          /* hhmmss, ddmmyy */
+            g_gps.hour = (f[1][0] - '0') * 10 + f[1][1] - '0'; g_gps.minute = (f[1][2] - '0') * 10 + f[1][3] - '0';
+            g_gps.day = (f[9][0] - '0') * 10 + f[9][1] - '0'; g_gps.month = (f[9][2] - '0') * 10 + f[9][3] - '0';
+            g_gps.year = 2000 + (f[9][4] - '0') * 10 + f[9][5] - '0';
+        }
         if (f[2][0] == 'A' && f[3][0] && f[5][0]) {
             float sp = (float) (atof(f[7]) * 0.514444);
             g_gps.lat = nmea_deg(f[3]) * (f[4][0] == 'S' ? -1 : 1);

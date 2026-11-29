@@ -34,6 +34,8 @@ enum { D_NONE, D_UTURN, D_SHARP_LEFT, D_LEFT, D_SLIGHT_LEFT, D_STRAIGHT,
 
 typedef struct {
     uint8_t type, mod, exit, nlanes;
+    int16_t angle;              /* bearing change of the manoeuvre, degrees, + = right; for a
+                                   roundabout: from entering to leaving it */
     uint16_t lanes[8];
     int pt;                     /* vertex index of the manoeuvre point */
     float at;                   /* metres from the start of the route */
@@ -56,6 +58,9 @@ typedef struct {
 void world_from_ll(double lat, double lon, uint32_t *wx, uint32_t *wy);
 void ll_from_world(uint32_t wx, uint32_t wy, double *lat, double *lon);
 double dist_m(double lat1, double lon1, double lat2, double lon2);
+
+/* is it night at this place? UTC date and time; uses the sun's elevation */
+int sun_is_down(double lat, double lon, int year, int month, int day, int hour, int minute);
 
 /* parse an OSRM v5 / Mapbox Directions v5 response; json is modified */
 route_t *route_parse(char *json, int precision, char *err, int errlen);

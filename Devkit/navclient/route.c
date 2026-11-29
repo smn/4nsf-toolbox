@@ -167,6 +167,13 @@ route_t *route_parse(char *json, int precision, char *err, int errlen)
             s->type = (uint8_t) lookup_type(j_str(j_get(man, "type"), ""));
             s->mod = (uint8_t) lookup_mod(j_str(j_get(man, "modifier"), "none"));
             s->exit = (uint8_t) j_num(j_get(man, "exit"), 0);
+            {
+                int before = (int) j_num(j_get(man, "bearing_before"), 0), after = (int) j_num(j_get(man, "bearing_after"), 0);
+                if (s->type == M_ROUNDABOUT && st->next)        /* leave direction: from the step that exits it */
+                    after = (int) j_num(j_get(j_get(st->next, "maneuver"), "bearing_after"), after);
+                int d = ((after - before) % 360 + 540) % 360 - 180;
+                s->angle = (int16_t) d;
+            }
             if (s->type == M_ARRIVE && (leg->next || st->next)) s->type = M_OTHER;   /* intermediate waypoint */
             copy(s->name, sizeof s->name, j_str(j_get(st, "name"), ""));
             copy(s->ref, sizeof s->ref, j_str(j_get(st, "ref"), ""));
@@ -274,4 +281,19 @@ void route_snap(const route_t *r, double lat, double lon, snap_t *s)
         double b = atan2(dx, dy) * 180.0 / PI;
         s->bearing = (float) (b < 0 ? b + 360.0 : b);
     }
+}
+
+/* Sun below about -4 degrees: headlights time. NOAA's short formulas. */
+int sun_is_down(double lat, double lon, int year, int month, int day, int hour, int minute)
+{
+    static const int cum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int doy = cum[(month - 1) % 12] + day + ((month > 2 && year % 4 == 0) ? 1 : 0);
+    double g = 2.0 * PI / 365.0 * (doy - 1 + (hour - 12) / 24.0);
+    double eq = 229.18 * (0.000075 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2 * g) - 0.040849 * sin(2 * g));
+    double decl = 0.006918 - 0.399912 * cos(g) + 0.070257 * sin(g) - 0.006758 * cos(2 * g) + 0.000907 * sin(2 * g)
+                  - 0.002697 * cos(3 * g) + 0.00148 * sin(3 * g);
+    double tst = hour * 60.0 + minute + eq + 4.0 * lon;                 /* true solar time, minutes */
+    double ha = (tst / 4.0 - 180.0) * PI / 180.0, la = lat * PI / 180.0;
+    double cosz = sin(la) * sin(decl) + cos(la) * cos(decl) * cos(ha);
+    return cosz < -0.07;                                                /* zenith beyond 94 degrees */
 }
