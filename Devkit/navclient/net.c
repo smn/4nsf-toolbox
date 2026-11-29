@@ -17,9 +17,12 @@
 #include "mbedtls/net_sockets.h"
 
 int mbedtls_ce_init(void);
+/* the inflate of stb_image (compiled in tiles.c), for gzip answers */
+char *stbi_zlib_decode_noheader_malloc(const char *buffer, int len, int *outlen);
 extern const char ca_bundle_pem[];
 extern const unsigned int ca_bundle_pem_len;
 
+volatile LONG net_urgent;
 volatile LONG net_fail_streak;
 volatile DWORD net_last_ok;
 
@@ -447,15 +450,41 @@ void url_encode(const char *in, char *out, int outlen)
     out[o] = 0;
 }
 
+/* A gzip answer, unpacked in place: the link on the device carries about a
+ * kilobyte a second, and JSON shrinks to a quarter. Returns 0, or -1 if the
+ * body is not what it claims to be. */
+static int gunzip(http_resp_t *r)
+{
+    const unsigned char *p = (const unsigned char *) r->body;
+    int n = r->len, off = 10, outlen = 0, flags;
+    char *out;
+    if (n < 18 || p[0] != 0x1f || p[1] != 0x8b || p[2] != 8) return -1;
+    flags = p[3];
+    if (flags & 4) { if (off + 2 > n) return -1; off += 2 + (p[off] | (p[off + 1] << 8)); }       /* extra field */
+    if (flags & 8) { while (off < n && p[off]) off++; off++; }                                    /* file name */
+    if (flags & 16) { while (off < n && p[off]) off++; off++; }                                   /* comment */
+    if (flags & 2) off += 2;                                                                      /* header checksum */
+    if (off >= n - 8) return -1;
+    out = stbi_zlib_decode_noheader_malloc(r->body + off, n - off - 8, &outlen);
+    if (!out) return -1;
+    free(r->body);
+    r->body = realloc(out, outlen + 1);           /* callers expect a terminating zero */
+    if (!r->body) { free(out); r->len = 0; return -1; }
+    r->body[outlen] = 0;
+    r->packed = n;
+    r->len = outlen;
+    return 0;
+}
+
 /* one request on an open connection; returns 0 and *keep, or -1 */
 static int exchange(conn_t *c, const char *host, const char *path, http_resp_t *r, int *keep)
 {
     char line[1024], *req;
-    int n, clen = -1, chunked = 0, close_ = 0;
+    int n, clen = -1, chunked = 0, close_ = 0, gz = 0;
     size_t reqlen = strlen(path) + strlen(host) + 256;
     req = malloc(reqlen);
     if (!req) return -1;
-    n = snprintf(req, reqlen, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+    n = snprintf(req, reqlen, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: keep-alive\r\n\r\n",
                  path, host, cfg.user_agent);
     n = c_write(c, req, n);
     free(req);
@@ -473,6 +502,7 @@ static int exchange(conn_t *c, const char *host, const char *path, http_resp_t *
         else if (!_stricmp(line, "Transfer-Encoding") && strstr(v, "chunked")) chunked = 1;
         else if (!_stricmp(line, "Connection") && !_strnicmp(v, "close", 5)) close_ = 1;
         else if (!_stricmp(line, "Content-Type")) { strncpy(r->ctype, v, sizeof r->ctype - 1); }
+        else if (!_stricmp(line, "Content-Encoding") && strstr(v, "gzip")) gz = 1;
     }
     if (n < 0) return -1;
     if (r->status == 204 || r->status == 304) clen = 0;
@@ -517,6 +547,7 @@ static int exchange(conn_t *c, const char *host, const char *path, http_resp_t *
         r->body = body; r->len = len;
     }
     *keep = !close_;
+    if (gz && r->len > 0 && gunzip(r) != 0) { nlog("net: %s sent a gzip answer that does not unpack", host); return -1; }
     return 0;
 }
 
@@ -537,7 +568,7 @@ int http_get(const char *url, http_resp_t *r)
     { char *c = strchr(host, ':'); if (c) { *c = 0; port = atoi(c + 1); } }
     if (!path) path = "/";
 
-    for (attempt = 0; attempt < 2; attempt++) {
+    for (attempt = 0; attempt < 3; attempt++) {
         int reused, keep = 0, rc;
         DWORD t0;
         conn_t *c = conn_take(host, port, tls, attempt > 0, &reused);
@@ -549,7 +580,8 @@ int http_get(const char *url, http_resp_t *r)
         t0 = GetTickCount();
         rc = exchange(c, host, path, r, &keep);
         if (cfg.net_debug || rc != 0)
-            nlog("net: %s%.40s -> rc %d status %d len %d keep %d reused %d, %lu ms", host, path, rc, r->status, r->len, keep, reused, GetTickCount() - t0);
+            nlog("net: %s%.40s -> rc %d status %d len %d (%d on the wire) keep %d reused %d, %lu ms", host, path, rc, r->status,
+                 r->len, r->packed ? r->packed : r->len, keep, reused, GetTickCount() - t0);
         conn_release(c, rc == 0 && keep);
         if (rc == 0) {
             InterlockedExchange(&net_fail_streak, 0);
@@ -558,7 +590,9 @@ int http_get(const char *url, http_resp_t *r)
         }
         free(r->body);
         memset(r, 0, sizeof *r);
-        if (!reused) break;             /* a fresh connection failed: give up */
+        /* A fresh connection that got no answer: once more, the link on the device
+         * drops out for seconds at a time and takes the requests in flight with it. */
+        if (!reused && attempt > 0) break;
     }
     InterlockedIncrement(&net_fail_streak);
     return -1;

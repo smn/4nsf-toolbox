@@ -39,12 +39,13 @@ void to_wide(const char *utf8, wchar_t *out, int n);
 void to_utf8(const wchar_t *w, char *out, int n);
 
 /* ---- net.c: HTTP(S) client with keep-alive --------------------------------- */
-typedef struct { int status; char *body; int len; char ctype[48]; } http_resp_t;
+typedef struct { int status; char *body; int len; char ctype[48]; int packed; /* bytes received if it came gzipped */ } http_resp_t;
 void net_init(void);
-void link_init(void);                   /* link.c: logs changes of the addresses */
+void link_init(void);                   /* link.c: logs the addresses and the dial-up link */
 /* 0 = got an answer (see status), <0 = no connection; free r->body afterwards */
 int http_get(const char *url, http_resp_t *r);
 void url_encode(const char *in, char *out, int outlen);
+extern volatile LONG net_urgent;        /* >0 while a search or route request runs: tile downloads wait */
 extern volatile LONG net_fail_streak;   /* consecutive failed requests */
 extern volatile DWORD net_last_ok;      /* GetTickCount of the last good answer, 0 = never */
 

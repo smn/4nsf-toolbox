@@ -38,7 +38,8 @@ void nlog(const char *fmt, ...)
     EnterCriticalSection(&g_loglock);
     if (g_log && g_loglines < 20000) {
         GetLocalTime(&st);
-        fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, buf);
+        /* the wall clock, and seconds since the system started: the clock gets set while we run */
+        fprintf(g_log, "%02d:%02d:%02d %7.1f %s\n", st.wHour, st.wMinute, st.wSecond, GetTickCount() / 1000.0, buf);
         fflush(g_log);
         g_loglines++;
     }

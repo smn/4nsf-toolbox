@@ -728,6 +728,7 @@ static DWORD WINAPI route_thread(LPVOID arg)
     char url[700];
     http_resp_t resp;
     DWORD t0 = GetTickCount();
+    InterlockedIncrement(&net_urgent);
     res->reroute = q->reroute;
     if (!q->d.have_ll) {
         place_t pl;
@@ -755,6 +756,7 @@ static DWORD WINAPI route_thread(LPVOID arg)
     } else snprintf(res->err, sizeof res->err, "Routing service answered %d", resp.status);
     free(resp.body);
 done:
+    InterlockedDecrement(&net_urgent);
     res->d = q->d;
     PostMessageW(g_wnd, WM_APP_ROUTE, q->id, (LPARAM) res);
     free(q);
@@ -816,7 +818,10 @@ static DWORD WINAPI search_thread(LPVOID arg)
 {
     char *q = arg, err[160];
     place_t *pl = calloc(5, sizeof *pl);
-    int n = geocode(q, p_lat, p_lon, pl, 5, err, sizeof err);
+    int n;
+    InterlockedIncrement(&net_urgent);
+    n = geocode(q, p_lat, p_lon, pl, 5, err, sizeof err);
+    InterlockedDecrement(&net_urgent);
     if (n < 1) { strncpy(pl[0].name, err, sizeof pl[0].name - 1); n = 0; }
     PostMessageW(g_wnd, WM_APP_PLACES, n, (LPARAM) pl);
     free(q);
@@ -827,7 +832,10 @@ static DWORD WINAPI suggest_thread(LPVOID arg)
 {
     char *q = arg, err[160];
     place_t *pl = calloc(3, sizeof *pl);
-    int n = geocode_at(cfg.suggest_url, q, p_lat, p_lon, pl, 2, err, sizeof err);
+    int n;
+    InterlockedIncrement(&net_urgent);
+    n = geocode_at(cfg.suggest_url, q, p_lat, p_lon, pl, 2, err, sizeof err);
+    InterlockedDecrement(&net_urgent);
     if (n < 0) n = 0;
     strncpy(pl[2].name, q, sizeof pl[2].name - 1);          /* what was asked, to spot a stale answer */
     PostMessageW(g_wnd, WM_APP_SUGGEST, n, (LPARAM) pl);

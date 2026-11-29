@@ -275,6 +275,9 @@ static DWORD WINAPI worker(LPVOID arg)
             char url[400];
             http_resp_t resp;
             build_url(url, sizeof url, night_style ? cfg.tile_url_night : cfg.tile_url, sz, sx, sy);
+            /* the link on the device carries about a kilobyte a second: a search or a
+             * route goes first, a tile already on its way is the only competition */
+            while (net_urgent > 0) Sleep(150);
             if (http_get(url, &resp) == 0 && resp.status == 200 && resp.len > 32) {
                 HANDLE h;
                 data = resp.body; len = resp.len; from_net = 1;
