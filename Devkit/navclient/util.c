@@ -1,0 +1,127 @@
+/* util.c: navclient.ini, the log file and string helpers. */
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nav.h"
+
+config_t cfg;
+static CRITICAL_SECTION g_loglock;
+static FILE *g_log;
+static int g_loglines;
+
+void to_wide(const char *utf8, wchar_t *out, int n)
+{
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, n)) out[0] = 0;
+    out[n - 1] = 0;
+}
+
+void to_utf8(const wchar_t *w, char *out, int n)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL)) out[0] = 0;
+    out[n - 1] = 0;
+}
+
+void nlog(const char *fmt, ...)
+{
+    char buf[700];
+    wchar_t w[760];
+    SYSTEMTIME st;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    buf[sizeof buf - 1] = 0;
+    wsprintfW(w, L"NAV: %hs", buf);
+    OutputDebugStringW(w);
+    EnterCriticalSection(&g_loglock);
+    if (g_log && g_loglines < 20000) {
+        GetLocalTime(&st);
+        fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, buf);
+        fflush(g_log);
+        g_loglines++;
+    }
+    LeaveCriticalSection(&g_loglock);
+}
+
+static void set(char *dst, int n, const char *v)
+{
+    strncpy(dst, v, n - 1);
+    dst[n - 1] = 0;
+}
+
+void cfg_load(void)
+{
+    wchar_t path[MAX_PATH], *bs;
+    char line[600];
+    FILE *f;
+
+    InitializeCriticalSection(&g_loglock);
+    GetModuleFileNameW(NULL, cfg.dir, MAX_PATH);
+    bs = wcsrchr(cfg.dir, L'\\');
+    if (bs) bs[1] = 0;
+    wsprintfW(path, L"%snavclient.log", cfg.dir);
+    g_log = _wfopen(path, L"w");
+
+    /* defaults: the keyless development services; see navclient.ini for the others */
+    set(cfg.tile_url, sizeof cfg.tile_url, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+    set(cfg.route_url, sizeof cfg.route_url,
+        "https://router.project-osrm.org/route/v1/driving/{from};{to}?steps=true&geometries=polyline6&overview=full");
+    set(cfg.geocode_url, sizeof cfg.geocode_url,
+        "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q={q}");
+    set(cfg.user_agent, sizeof cfg.user_agent, "4nsf-navclient/" NAV_VERSION);
+    wcscpy(cfg.gps_port, L"COM1:");
+    cfg.gps_baud = 4800;
+    wsprintfW(cfg.cache_dir, L"%scache", cfg.dir);
+    cfg.http_port = 8080;
+    cfg.appcom_port = 27110;
+    cfg.home_lat = 52.4227; cfg.home_lon = 10.7865;
+    cfg.zoom = 15; cfg.min_zoom = 3; cfg.max_zoom = 18;
+    cfg.heading_up = 1; cfg.voice = 1; cfg.night = 0; cfg.precision = 6; cfg.mem_tiles = 40;
+
+    wsprintfW(path, L"%snavclient.ini", cfg.dir);
+    f = _wfopen(path, L"r");
+    if (!f) { nlog("no navclient.ini, using defaults"); return; }
+    while (fgets(line, sizeof line, f)) {
+        char *eq, *v, *e;
+        if (line[0] == '#' || line[0] == ';') continue;
+        eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0; v = eq + 1;
+        e = v + strlen(v);
+        while (e > v && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
+        while (*v == ' ') v++;
+        e = line + strlen(line);
+        while (e > line && e[-1] == ' ') *--e = 0;
+        if (!strcmp(line, "tile_url")) set(cfg.tile_url, sizeof cfg.tile_url, v);
+        else if (!strcmp(line, "route_url")) set(cfg.route_url, sizeof cfg.route_url, v);
+        else if (!strcmp(line, "geocode_url")) set(cfg.geocode_url, sizeof cfg.geocode_url, v);
+        else if (!strcmp(line, "user_agent")) set(cfg.user_agent, sizeof cfg.user_agent, v);
+        else if (!strcmp(line, "cafile")) set(cfg.cafile, sizeof cfg.cafile, v);
+        else if (!strcmp(line, "proxy")) {
+            char *c = strrchr(v, ':');
+            if (c) { *c = 0; cfg.proxy_port = atoi(c + 1); set(cfg.proxy_host, sizeof cfg.proxy_host, v); }
+            else cfg.proxy_port = 0;
+        }
+        else if (!strcmp(line, "gps_port")) to_wide(v, cfg.gps_port, 16);
+        else if (!strcmp(line, "gps_baud")) cfg.gps_baud = atoi(v);
+        else if (!strcmp(line, "cache_dir")) to_wide(v, cfg.cache_dir, MAX_PATH);
+        else if (!strcmp(line, "http_port")) cfg.http_port = atoi(v);
+        else if (!strcmp(line, "appcom_port")) cfg.appcom_port = atoi(v);
+        else if (!strcmp(line, "home")) { cfg.home_lat = atof(v); if (strchr(v, ',')) cfg.home_lon = atof(strchr(v, ',') + 1); }
+        else if (!strcmp(line, "zoom")) cfg.zoom = atoi(v);
+        else if (!strcmp(line, "max_zoom")) cfg.max_zoom = atoi(v);
+        else if (!strcmp(line, "heading_up")) cfg.heading_up = atoi(v);
+        else if (!strcmp(line, "voice")) cfg.voice = atoi(v);
+        else if (!strcmp(line, "voice_dump")) cfg.voice_dump = atoi(v);
+        else if (!strcmp(line, "night")) cfg.night = atoi(v);
+        else if (!strcmp(line, "polyline_precision")) cfg.precision = atoi(v);
+        else if (!strcmp(line, "mem_tiles")) cfg.mem_tiles = atoi(v);
+    }
+    fclose(f);
+    if (cfg.mem_tiles < 16) cfg.mem_tiles = 16;
+    if (cfg.mem_tiles > 128) cfg.mem_tiles = 128;
+    if (cfg.max_zoom > 19) cfg.max_zoom = 19;
+    nlog("config: tiles %s", cfg.tile_url);
+    nlog("config: proxy %s:%d gps %ls cache %ls", cfg.proxy_host, cfg.proxy_port, cfg.gps_port, cfg.cache_dir);
+}

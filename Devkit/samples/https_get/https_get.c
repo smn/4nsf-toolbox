@@ -30,6 +30,7 @@
 #include "mbedtls/debug.h"
 #include "mbedtls/net_sockets.h"   /* only for the MBEDTLS_ERR_NET_* codes */
 
+int mbedtls_ce_init(void);          /* lib/mbedtls_ce.c: mutexes + PSA crypto for TLS 1.3 */
 extern const char ca_bundle_pem[];
 extern const unsigned int ca_bundle_pem_len;
 
@@ -236,6 +237,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
 
+    if (mbedtls_ce_init() != 0) logf_("mbedtls_ce_init failed");
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_ssl_context ssl;

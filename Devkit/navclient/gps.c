@@ -1,0 +1,114 @@
+/* gps.c: read NMEA 0183 from a serial port and keep the latest fix. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nav.h"
+
+static gps_t g_gps;
+static CRITICAL_SECTION g_lock;
+static HWND g_notify;
+
+void gps_get(gps_t *out)
+{
+    EnterCriticalSection(&g_lock);
+    *out = g_gps;
+    LeaveCriticalSection(&g_lock);
+    if (out->valid && GetTickCount() - out->tick > 5000) out->valid = 0;     /* stale */
+}
+
+static double nmea_deg(const char *s)
+{
+    double v = atof(s);
+    int d = (int) (v / 100);
+    return d + (v - d * 100) / 60.0;
+}
+
+static int checksum_ok(const char *line)
+{
+    unsigned char c = 0;
+    const char *p = line + 1, *star = strchr(line, '*');
+    if (line[0] != '$' || !star) return 0;
+    for (; p < star; p++) c ^= (unsigned char) *p;
+    return (int) strtol(star + 1, NULL, 16) == c;
+}
+
+static void sentence(char *line)
+{
+    char *f[24];
+    int n = 0;
+    if (!checksum_ok(line)) return;
+    *strchr(line, '*') = 0;
+    for (char *p = line; p && n < 24; ) {
+        f[n++] = p;
+        p = strchr(p, ',');
+        if (p) *p++ = 0;
+    }
+    if (n >= 10 && !strcmp(f[0] + 3, "RMC")) {
+        EnterCriticalSection(&g_lock);
+        g_gps.tick = GetTickCount();
+        if (f[2][0] == 'A' && f[3][0] && f[5][0]) {
+            float sp = (float) (atof(f[7]) * 0.514444);
+            g_gps.lat = nmea_deg(f[3]) * (f[4][0] == 'S' ? -1 : 1);
+            g_gps.lon = nmea_deg(f[5]) * (f[6][0] == 'W' ? -1 : 1);
+            g_gps.speed = sp;
+            if (sp > 1.0f && f[8][0]) g_gps.heading = (float) atof(f[8]);
+            g_gps.valid = 1;
+            g_gps.fixes++;
+        } else g_gps.valid = 0;
+        LeaveCriticalSection(&g_lock);
+        PostMessageW(g_notify, WM_APP_GPS, 0, 0);
+    } else if (n >= 8 && !strcmp(f[0] + 3, "GGA")) {
+        EnterCriticalSection(&g_lock);
+        g_gps.sats = atoi(f[7]);
+        LeaveCriticalSection(&g_lock);
+    }
+}
+
+static DWORD WINAPI reader(LPVOID arg)
+{
+    (void) arg;
+    for (;;) {
+        HANDLE h = CreateFileW(cfg.gps_port, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        DCB dcb;
+        COMMTIMEOUTS to;
+        char line[128];
+        int len = 0;
+        if (h == INVALID_HANDLE_VALUE) {
+            static int said;
+            if (!said++) nlog("gps: cannot open %ls (error %lu), retrying", cfg.gps_port, GetLastError());
+            Sleep(5000);
+            continue;
+        }
+        memset(&dcb, 0, sizeof dcb); dcb.DCBlength = sizeof dcb;
+        GetCommState(h, &dcb);
+        dcb.BaudRate = cfg.gps_baud; dcb.ByteSize = 8; dcb.Parity = NOPARITY; dcb.StopBits = ONESTOPBIT; dcb.fBinary = 1;
+        SetCommState(h, &dcb);
+        memset(&to, 0, sizeof to);
+        to.ReadIntervalTimeout = 50; to.ReadTotalTimeoutConstant = 1000;
+        SetCommTimeouts(h, &to);
+        nlog("gps: reading %ls", cfg.gps_port);
+        for (;;) {
+            char buf[256];
+            DWORD n = 0;
+            if (!ReadFile(h, buf, sizeof buf, &n, NULL)) break;
+            for (DWORD i = 0; i < n; i++) {
+                char c = buf[i];
+                if (c == '$') len = 0;
+                if (c == '\r' || c == '\n') {
+                    if (len > 6) { line[len] = 0; sentence(line); }
+                    len = 0;
+                } else if (len < (int) sizeof line - 1) line[len++] = c;
+            }
+        }
+        CloseHandle(h);
+        Sleep(2000);
+    }
+    return 0;
+}
+
+void gps_init(HWND notify)
+{
+    g_notify = notify;
+    InitializeCriticalSection(&g_lock);
+    CloseHandle(CreateThread(NULL, 0, reader, NULL, 0, NULL));
+}

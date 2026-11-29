@@ -1,0 +1,39 @@
+Optional speed-up for the emulator's serial ports (the deploy agent on COM2:
+and the TCP tunnel on COM3:). QEMU 8.2's PL011 model takes one byte from the
+host side per main-loop iteration even when the guest has the 16-byte FIFO
+enabled, which caps host-to-guest throughput at roughly 15 KB/s. Later QEMU
+releases accept as many bytes as the FIFO has room for; this is the same
+change for 8.2. With it the tunnel carries map tiles at a usable rate.
+
+build-qemu.sh applies it together with qemu-virtio-loadvm.patch.
+
+diff --git a/hw/char/pl011.c b/hw/char/pl011.c
+index 58edeb9..5d26ffb 100644
+--- a/hw/char/pl011.c
++++ b/hw/char/pl011.c
+@@ -332,7 +332,11 @@ static int pl011_can_receive(void *opaque)
+     PL011State *s = (PL011State *)opaque;
+     int r;
+ 
+-    r = s->read_count < pl011_get_fifo_depth(s);
++    /* accept as many bytes as the FIFO has room for, not one per main loop */
++    r = pl011_get_fifo_depth(s) - s->read_count;
++    if (r < 0) {
++        r = 0;
++    }
+     trace_pl011_can_receive(s->lcr, s->read_count, r);
+     return r;
+ }
+@@ -361,7 +365,11 @@ static void pl011_put_fifo(void *opaque, uint32_t value)
+ 
+ static void pl011_receive(void *opaque, const uint8_t *buf, int size)
+ {
+-    pl011_put_fifo(opaque, *buf);
++    int i;
++
++    for (i = 0; i < size; i++) {
++        pl011_put_fifo(opaque, buf[i]);
++    }
+ }
+ 
+ static void pl011_event(void *opaque, QEMUChrEvent event)

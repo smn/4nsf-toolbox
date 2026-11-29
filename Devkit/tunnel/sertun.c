@@ -3,14 +3,18 @@
  *
  *   sertun.exe [COM3:] [8443]
  *
- * Listens on 127.0.0.1:8443 as a minimal HTTP CONNECT proxy and relays one
- * connection at a time over the serial port to tunnel.py on the host, which
- * opens the real TCP connection. Any program that can use an HTTP proxy
- * (https_get.exe --proxy 127.0.0.1:8443) reaches the internet this way.
+ * Guest to host: listens on 127.0.0.1:8443 as a minimal HTTP CONNECT proxy
+ * and relays each connection over the serial port to tunnel.py on the host,
+ * which opens the real TCP connection. Any program that can use an HTTP
+ * proxy (https_get.exe --proxy 127.0.0.1:8443) reaches the internet this way.
+ * Host to guest: tunnel.py --forward 8080:8080 makes a host port reach a
+ * server that listens in the guest.
  *
- * Frames on the wire, both directions:  A5 type len_lo len_hi payload
- *   1 CONNECT "host:port"   2 CONNECT_OK   3 CONNECT_FAIL "reason"
- *   4 DATA bytes            5 CLOSE
+ * Up to 16 connections share the line. Frames, both directions:
+ *     A5 type channel len_lo len_hi payload
+ *   1 CONNECT "host:port" (guest asks)   2 OK   3 FAIL "reason"
+ *   4 DATA bytes   5 CLOSE   6 RCONNECT "port" (host asks for 127.0.0.1:port)
+ * Channels 0-7 are opened by the guest, 8-15 by the host.
  */
 #include <winsock2.h>
 #include <windows.h>
@@ -18,11 +22,22 @@
 #include <string.h>
 #include <stdlib.h>
 
-enum { F_CONNECT = 1, F_OK, F_FAIL, F_DATA, F_CLOSE };
+enum { F_CONNECT = 1, F_OK, F_FAIL, F_DATA, F_CLOSE, F_RCONNECT };
+#define NCHAN 16
+#define MAXDATA 2048
+
+typedef struct {
+    volatile LONG used;
+    SOCKET s;
+    HANDLE answer;          /* set when OK/FAIL arrives for a guest-opened channel */
+    volatile int ok;
+    volatile int peer_closed;
+    char reason[128];
+} chan_t;
 
 static HANDLE g_com;
 static CRITICAL_SECTION g_wlock;
-static volatile int g_closed;   /* host side closed the current relay */
+static chan_t g_ch[NCHAN];
 
 static void dbg(const char *fmt, ...)
 {
@@ -32,138 +47,172 @@ static void dbg(const char *fmt, ...)
     OutputDebugStringW(w);
 }
 
-static int com_write(const void *p, int len)
+static int send_frame(int type, int ch, const void *payload, int len)
 {
+    unsigned char f[5 + MAXDATA];
     DWORD n;
     int ok;
+    f[0] = 0xA5; f[1] = (unsigned char) type; f[2] = (unsigned char) ch;
+    f[3] = (unsigned char) len; f[4] = (unsigned char) (len >> 8);
+    if (len) memcpy(f + 5, payload, len);
     EnterCriticalSection(&g_wlock);
-    ok = WriteFile(g_com, p, len, &n, NULL) && (int) n == len;
+    ok = WriteFile(g_com, f, 5 + len, &n, NULL) && (int) n == 5 + len;
     LeaveCriticalSection(&g_wlock);
     return ok;
 }
 
-static int send_frame(int type, const void *payload, int len)
+static void com_read_exact(unsigned char *p, int len)
 {
-    unsigned char hdr[4] = { 0xA5, (unsigned char) type, (unsigned char) len, (unsigned char) (len >> 8) };
-    return com_write(hdr, 4) && (len == 0 || com_write(payload, len));
-}
-
-static int com_read_exact(unsigned char *p, int len, DWORD timeout_ms)
-{
-    DWORD start = GetTickCount(), n;
+    DWORD n;
     while (len > 0) {
-        if (!ReadFile(g_com, p, len, &n, NULL)) return 0;
+        if (!ReadFile(g_com, p, len, &n, NULL)) { Sleep(50); continue; }
         p += n; len -= (int) n;
-        if (len > 0 && timeout_ms && GetTickCount() - start > timeout_ms) return 0;
     }
-    return 1;
 }
 
-/* read one frame; returns type, payload in buf (max 65535), len in *plen. 0 = timeout/error */
-static int recv_frame(unsigned char *buf, int *plen, DWORD timeout_ms)
+/* socket -> serial until the socket closes */
+static void pump_up(int ch)
 {
-    unsigned char hdr[4];
-    DWORD start = GetTickCount();
+    char data[MAXDATA];
+    DWORD total = 0;
     for (;;) {
-        if (!com_read_exact(hdr, 1, 500)) {
-            if (timeout_ms && GetTickCount() - start > timeout_ms) return 0;
-            continue;
-        }
-        if (hdr[0] != 0xA5) continue;          /* resync */
-        if (!com_read_exact(hdr + 1, 3, 2000)) return 0;
-        *plen = hdr[2] | (hdr[3] << 8);
-        if (*plen && !com_read_exact(buf, *plen, 5000)) return 0;
-        return hdr[1];
+        int n = recv(g_ch[ch].s, data, sizeof data, 0);
+        if (n <= 0) break;
+        if (!send_frame(F_DATA, ch, data, n)) break;
+        total += n;
     }
+    if (!g_ch[ch].peer_closed) send_frame(F_CLOSE, ch, NULL, 0);
+    closesocket(g_ch[ch].s);
+    g_ch[ch].s = INVALID_SOCKET;
+    InterlockedExchange(&g_ch[ch].used, 0);
+    dbg("ch %d closed, %lu bytes up", ch, total);
 }
 
-static SOCKET g_client;
-
-/* serial -> TCP */
-static DWORD WINAPI serial_to_tcp(LPVOID arg)
+static DWORD WINAPI rconnect_thread(LPVOID arg)
 {
-    (void) arg;
+    int ch = (int) (INT_PTR) arg;
+    pump_up(ch);
+    return 0;
+}
+
+/* one thread reads the serial line and feeds the sockets */
+static DWORD WINAPI reader(LPVOID arg)
+{
     static unsigned char buf[65536];
-    int len;
+    (void) arg;
     for (;;) {
-        int t = recv_frame(buf, &len, 0);
-        if (t == F_DATA) {
-            int off = 0;
-            while (off < len) {
-                int n = send(g_client, (const char *) buf + off, len - off, 0);
-                if (n <= 0) { g_closed = 1; return 0; }
-                off += n;
+        unsigned char hdr[5];
+        com_read_exact(hdr, 1);
+        if (hdr[0] != 0xA5) continue;                 /* resync */
+        com_read_exact(hdr + 1, 4);
+        int type = hdr[1], ch = hdr[2] & (NCHAN - 1), len = hdr[3] | (hdr[4] << 8);
+        if (len) com_read_exact(buf, len);
+        chan_t *c = &g_ch[ch];
+        switch (type) {
+        case F_OK: c->ok = 1; SetEvent(c->answer); break;
+        case F_FAIL:
+            memcpy(c->reason, buf, len < 127 ? len : 127); c->reason[len < 127 ? len : 127] = 0;
+            c->ok = 0; SetEvent(c->answer); break;
+        case F_DATA:
+            if (c->used && c->s != INVALID_SOCKET) {
+                int off = 0;
+                while (off < len) {
+                    int n = send(c->s, (const char *) buf + off, len - off, 0);
+                    if (n <= 0) break;
+                    off += n;
+                }
             }
-        } else if (t == F_CLOSE || t == 0) {
-            g_closed = 1;
-            shutdown(g_client, SD_BOTH);
-            return 0;
+            break;
+        case F_CLOSE:
+            c->peer_closed = 1;
+            if (c->used && c->s != INVALID_SOCKET) shutdown(c->s, SD_BOTH);
+            break;
+        case F_RCONNECT: {
+            struct sockaddr_in sa;
+            buf[len] = 0;
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET; sa.sin_port = htons((u_short) atoi((char *) buf));
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            c->s = socket(AF_INET, SOCK_STREAM, 0);
+            if (connect(c->s, (struct sockaddr *) &sa, sizeof sa) != 0) {
+                closesocket(c->s); c->s = INVALID_SOCKET;
+                send_frame(F_FAIL, ch, "refused", 7);
+                dbg("ch %d: host wants 127.0.0.1:%s, refused", ch, buf);
+            } else {
+                c->peer_closed = 0;
+                InterlockedExchange(&c->used, 1);
+                send_frame(F_OK, ch, NULL, 0);
+                dbg("ch %d: host connected to 127.0.0.1:%s", ch, buf);
+                CloseHandle(CreateThread(NULL, 0, rconnect_thread, (LPVOID) (INT_PTR) ch, 0, NULL));
+            }
+            break;
+        }
         }
     }
+    return 0;
 }
 
-static void serve(SOCKET c)
+/* a local client: speak CONNECT, then relay */
+static DWORD WINAPI serve(LPVOID arg)
 {
-    char req[1024] = "";
-    int got = 0, n;
+    SOCKET c = (SOCKET) (UINT_PTR) arg;
+    char req[1024] = "", target[256] = "";
+    int got = 0, n, ch;
     while (!strstr(req, "\r\n\r\n") && got < (int) sizeof req - 1) {
         n = recv(c, req + got, sizeof req - 1 - got, 0);
-        if (n <= 0) { dbg("client went away before CONNECT"); return; }
+        if (n <= 0) { closesocket(c); return 0; }
         got += n; req[got] = 0;
     }
-    char target[256] = "";
     if (sscanf(req, "CONNECT %255s", target) != 1) {
         const char *bad = "HTTP/1.1 400 Bad Request\r\n\r\n";
         send(c, bad, (int) strlen(bad), 0);
-        dbg("not a CONNECT request");
-        return;
+        closesocket(c);
+        return 0;
     }
-    dbg("CONNECT %s", target);
-    send_frame(F_CONNECT, target, (int) strlen(target));
-    static unsigned char buf[65536];
-    int len;
-    int t = recv_frame(buf, &len, 30000);
-    if (t != F_OK) {
-        char msg[400];
-        buf[len < 255 ? len : 255] = 0;   /* reason is at most 255 chars */
-        snprintf(msg, sizeof msg, "HTTP/1.1 502 Bad Gateway\r\nX-Reason: %.255s\r\n\r\n", t == F_FAIL ? (char *) buf : "no answer from host");
+    for (ch = 0; ch < 8; ch++)
+        if (InterlockedCompareExchange(&g_ch[ch].used, 1, 0) == 0) break;
+    if (ch == 8) {
+        const char *busy = "HTTP/1.1 503 Too Many Connections\r\n\r\n";
+        send(c, busy, (int) strlen(busy), 0);
+        closesocket(c);
+        return 0;
+    }
+    g_ch[ch].s = c; g_ch[ch].peer_closed = 0; g_ch[ch].ok = 0;
+    ResetEvent(g_ch[ch].answer);
+    dbg("ch %d: CONNECT %s", ch, target);
+    send_frame(F_CONNECT, ch, target, (int) strlen(target));
+    if (WaitForSingleObject(g_ch[ch].answer, 30000) != WAIT_OBJECT_0 || !g_ch[ch].ok) {
+        char msg[300];
+        snprintf(msg, sizeof msg, "HTTP/1.1 502 Bad Gateway\r\nX-Reason: %.120s\r\n\r\n",
+                 g_ch[ch].reason[0] ? g_ch[ch].reason : "no answer from host");
         send(c, msg, (int) strlen(msg), 0);
-        dbg("connect failed: %s", t == F_FAIL ? (char *) buf : "timeout");
-        return;
+        dbg("ch %d: connect failed", ch);
+        send_frame(F_CLOSE, ch, NULL, 0);
+        closesocket(c);
+        g_ch[ch].s = INVALID_SOCKET;
+        InterlockedExchange(&g_ch[ch].used, 0);
+        return 0;
     }
-    const char *ok = "HTTP/1.1 200 Connection established\r\n\r\n";
-    send(c, ok, (int) strlen(ok), 0);
-
-    g_client = c; g_closed = 0;
-    HANDLE th = CreateThread(NULL, 0, serial_to_tcp, NULL, 0, NULL);
-    /* TCP -> serial */
-    unsigned char data[4096];
-    DWORD total_up = 0, total_down = 0;
-    for (;;) {
-        n = recv(c, (char *) data, sizeof data, 0);
-        if (n <= 0) break;   /* closed (or reset right after close_notify: normal) */
-        if (!send_frame(F_DATA, data, n)) break;
-        total_up += n;
+    {
+        const char *ok = "HTTP/1.1 200 Connection established\r\n\r\n";
+        send(c, ok, (int) strlen(ok), 0);
     }
-    if (!g_closed) send_frame(F_CLOSE, NULL, 0);
-    /* let the reader thread finish (host answers CLOSE with CLOSE) */
-    if (WaitForSingleObject(th, 3000) == WAIT_TIMEOUT) TerminateThread(th, 0);
-    CloseHandle(th);
-    (void) total_down;
-    dbg("relay done, %lu bytes up", total_up);
+    pump_up(ch);
+    return 0;
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
 {
     (void) hInst; (void) hPrev; (void) show;
     wchar_t port[16] = L"COM3:";
-    int tcp_port = 8443;
+    int tcp_port = 8443, i;
     if (cmdline && *cmdline) {
         wchar_t *sp = wcschr(cmdline, L' ');
         if (sp) { *sp = 0; tcp_port = (int) wcstol(sp + 1, NULL, 10); }
         wcsncpy(port, cmdline, 15);
     }
     InitializeCriticalSection(&g_wlock);
+    for (i = 0; i < NCHAN; i++) { g_ch[i].s = INVALID_SOCKET; g_ch[i].answer = CreateEventW(NULL, TRUE, FALSE, NULL); }
     g_com = CreateFileW(port, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (g_com == INVALID_HANDLE_VALUE) { dbg("cannot open %ls (%lu)", port, GetLastError()); return 1; }
     DCB dcb; memset(&dcb, 0, sizeof dcb); dcb.DCBlength = sizeof dcb;
@@ -172,22 +221,22 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdline, int show)
     dcb.fBinary = 1; dcb.fOutxCtsFlow = 0; dcb.fRtsControl = RTS_CONTROL_ENABLE; dcb.fDtrControl = DTR_CONTROL_ENABLE;
     SetCommState(g_com, &dcb);
     COMMTIMEOUTS cto; memset(&cto, 0, sizeof cto);
-    cto.ReadIntervalTimeout = 20; cto.ReadTotalTimeoutConstant = 200;
+    cto.ReadIntervalTimeout = 10; cto.ReadTotalTimeoutConstant = 500;
     SetCommTimeouts(g_com, &cto);
 
     WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
     SOCKET l = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET; sa.sin_port = htons((u_short) tcp_port); sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(l, (struct sockaddr *) &sa, sizeof sa) != 0 || listen(l, 2) != 0) {
+    if (bind(l, (struct sockaddr *) &sa, sizeof sa) != 0 || listen(l, 8) != 0) {
         dbg("bind/listen on 127.0.0.1:%d failed (%d)", tcp_port, WSAGetLastError()); return 1;
     }
+    CloseHandle(CreateThread(NULL, 0, reader, NULL, 0, NULL));
     dbg("CONNECT proxy on 127.0.0.1:%d via %ls", tcp_port, port);
     for (;;) {
         SOCKET c = accept(l, NULL, NULL);
         if (c == INVALID_SOCKET) break;
-        serve(c);
-        closesocket(c);
+        CloseHandle(CreateThread(NULL, 0, serve, (LPVOID) (UINT_PTR) c, 0, NULL));
     }
     return 0;
 }

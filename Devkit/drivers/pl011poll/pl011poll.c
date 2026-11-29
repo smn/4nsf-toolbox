@@ -79,13 +79,14 @@ static DWORD WINAPI pollProc(LPVOID ctx)
     PORT *p = ctx;
     while (!p->stop) {
         BOOL got = FALSE;
+        /* leave bytes in the UART when the ring is full: the FIFO then fills up
+         * and the sender (QEMU's socket) is held back instead of losing data */
         while (!(reg32(p, UARTFR) & FR_RXFE)) {
             DWORD next = (p->head + 1) % RING;
-            BYTE c = (BYTE)reg32(p, UARTDR);
-            if (next != p->tail) {      /* drop on overflow */
-                p->ring[p->head] = c;
-                p->head = next;
-            }
+            if (next == p->tail)
+                break;
+            p->ring[p->head] = (BYTE)reg32(p, UARTDR);
+            p->head = next;
             got = TRUE;
         }
         if (got)

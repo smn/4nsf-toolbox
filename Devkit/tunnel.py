@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """Host end of the serial TCP tunnel (see tunnel/sertun.c).
 
-    Devkit/tunnel.py                 # attach to the emulator's UART3 (127.0.0.1:5557)
-    Devkit/tunnel.py --port 5557 --proxy http://127.0.0.1:3128   # upstream HTTP proxy
+    Devkit/tunnel.py                       # attach to the emulator's UART3 (127.0.0.1:5557)
+    Devkit/tunnel.py --forward 8080:8080   # also: host port 8080 -> guest 127.0.0.1:8080
+    Devkit/tunnel.py --proxy http://127.0.0.1:3128    # upstream HTTP proxy ($HTTPS_PROXY by default)
 
-In the guest, sertun.exe COM3: listens on 127.0.0.1:8443 as a CONNECT proxy
-and sends each connection request here as a frame; this script opens the real
-TCP connection (directly, or through an upstream HTTP CONNECT proxy, which it
-also takes from $HTTPS_PROXY) and relays bytes both ways. One connection at a
-time, which is all the sample needs.
+Guest to host: sertun.exe listens on 127.0.0.1:8443 in the guest as a CONNECT
+proxy; each connection becomes a channel here and this script opens the real
+TCP connection, directly or through an upstream HTTP CONNECT proxy.
+Host to guest: every --forward makes a local port reach a server in the guest.
+Up to 8 connections in each direction share the line.
 """
 import argparse, os, socket, sys, threading, urllib.parse
 
-CONNECT, OK, FAIL, DATA, CLOSE = 1, 2, 3, 4, 5
-
-def frame(t, payload=b""):
-    return bytes([0xA5, t, len(payload) & 255, len(payload) >> 8]) + payload
+CONNECT, OK, FAIL, DATA, CLOSE, RCONNECT = 1, 2, 3, 4, 5, 6
 
 class Serial:
     def __init__(self, host, port):
         self.s = socket.create_connection((host, port))
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.lock = threading.Lock()
     def read_exact(self, n):
         buf = b""
@@ -30,15 +29,13 @@ class Serial:
             buf += c
         return buf
     def recv_frame(self):
-        while True:
-            b = self.read_exact(1)
-            if b == b"\xa5":
-                break
-        t, lo, hi = self.read_exact(3)
-        return t, self.read_exact(lo | (hi << 8))
-    def send_frame(self, t, payload=b""):
+        while self.read_exact(1) != b"\xa5":
+            pass
+        t, ch, lo, hi = self.read_exact(4)
+        return t, ch, self.read_exact(lo | (hi << 8))
+    def send_frame(self, t, ch, payload=b""):
         with self.lock:
-            self.s.sendall(frame(t, payload))
+            self.s.sendall(bytes([0xA5, t, ch, len(payload) & 255, len(payload) >> 8]) + payload)
 
 def open_target(target, proxy):
     host, _, port = target.rpartition(":")
@@ -60,62 +57,118 @@ def open_target(target, proxy):
         raise OSError(f"proxy: {line}")
     return s
 
-def relay(ser, tgt, closed):
-    """target -> serial"""
-    try:
+class Channel:
+    def __init__(self):
+        self.sock = None
+        self.closed = False          # CLOSE sent or received
+        self.answer = threading.Event()
+        self.ok = False
+
+class Tunnel:
+    def __init__(self, ser, proxy, quiet):
+        self.ser, self.proxy, self.quiet = ser, proxy, quiet
+        self.ch = {}
+        self.lock = threading.Lock()
+
+    def log(self, *a):
+        if not self.quiet:
+            print(*a, flush=True)
+
+    def relay_down(self, n):
+        """socket -> serial for channel n"""
+        c = self.ch[n]
+        try:
+            while True:
+                d = c.sock.recv(2048)
+                if not d:
+                    break
+                self.ser.send_frame(DATA, n, d)
+        except OSError:
+            pass
+        if not c.closed:
+            c.closed = True
+            self.ser.send_frame(CLOSE, n)
+
+    def connect(self, n, target):
+        c = self.ch[n]
+        try:
+            c.sock = open_target(target, self.proxy)
+            c.sock.settimeout(None)
+            self.ser.send_frame(OK, n)
+            self.log(f"ch {n}: connected {target}")
+            self.relay_down(n)
+        except OSError as e:
+            self.log(f"ch {n}: connect {target} failed: {e}")
+            c.closed = True
+            self.ser.send_frame(FAIL, n, str(e).encode()[:120])
+
+    def forward(self, lport, gport):
+        l = socket.socket(); l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        l.bind(("127.0.0.1", lport)); l.listen(8)
+        self.log(f"forward: 127.0.0.1:{lport} -> guest 127.0.0.1:{gport}")
         while True:
-            d = tgt.recv(2048)
-            if not d:
-                break
-            ser.send_frame(DATA, d)
-    except OSError:
-        pass
-    if not closed.is_set():
-        closed.set()
-        ser.send_frame(CLOSE)
+            s, _ = l.accept()
+            with self.lock:
+                n = next((i for i in range(8, 16) if i not in self.ch or self.ch[i].closed and self.ch[i].sock is None), None)
+                if n is None:
+                    s.close(); continue
+                c = self.ch[n] = Channel()
+            c.sock = s
+            self.ser.send_frame(RCONNECT, n, str(gport).encode())
+            if not c.answer.wait(10) or not c.ok:
+                self.log(f"ch {n}: guest refused port {gport}")
+                s.close(); c.sock = None; c.closed = True
+                continue
+            threading.Thread(target=self._fwd_relay, args=(n,), daemon=True).start()
+
+    def _fwd_relay(self, n):
+        self.relay_down(n)
+        c = self.ch[n]
+        try: c.sock.close()
+        except OSError: pass
+        c.sock = None
+
+    def run(self):
+        while True:
+            t, n, payload = self.ser.recv_frame()
+            c = self.ch.get(n)
+            if t == CONNECT:
+                self.ch[n] = Channel()
+                threading.Thread(target=self.connect, args=(n, payload.decode(errors="replace")), daemon=True).start()
+            elif t in (OK, FAIL) and c:
+                c.ok = t == OK; c.answer.set()
+            elif t == DATA and c and c.sock:
+                try:
+                    c.sock.sendall(payload)
+                except OSError:
+                    pass
+            elif t == CLOSE and c:
+                was = c.closed
+                c.closed = True
+                if c.sock:
+                    try: c.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError: pass
+                if not was:
+                    self.ser.send_frame(CLOSE, n)
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5557, help="QEMU serial TCP port of the guest's COM3:")
     ap.add_argument("--proxy", default=os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy"),
                     help="upstream HTTP CONNECT proxy URL (default: $HTTPS_PROXY)")
     ap.add_argument("--direct", action="store_true", help="ignore $HTTPS_PROXY")
+    ap.add_argument("--forward", action="append", default=[], metavar="HOSTPORT:GUESTPORT",
+                    help="listen on a host port and connect it to a guest port (repeatable)")
+    ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
     proxy = None if a.direct else a.proxy
-    ser = Serial(a.host, a.port)
+    t = Tunnel(Serial(a.host, a.port), proxy, a.quiet)
     print(f"tunnel: serial {a.host}:{a.port}, upstream {'proxy ' + proxy if proxy else 'direct'}", flush=True)
-    tgt = None
-    closed = threading.Event()
-    while True:
-        t, payload = ser.recv_frame()
-        if t == CONNECT:
-            target = payload.decode(errors="replace")
-            try:
-                tgt = open_target(target, proxy)
-                tgt.settimeout(None)
-                closed = threading.Event()
-                ser.send_frame(OK)
-                print(f"connected {target}", flush=True)
-                threading.Thread(target=relay, args=(ser, tgt, closed), daemon=True).start()
-            except OSError as e:
-                print(f"connect {target} failed: {e}", flush=True)
-                ser.send_frame(FAIL, str(e).encode()[:200])
-        elif t == DATA and tgt:
-            try:
-                tgt.sendall(payload)
-            except OSError:
-                pass
-        elif t == CLOSE and tgt:
-            print("guest closed", flush=True)
-            try:
-                tgt.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            tgt.close(); tgt = None
-            if not closed.is_set():
-                closed.set()
-                ser.send_frame(CLOSE)
+    for f in a.forward:
+        lp, gp = (int(x) for x in f.split(":"))
+        threading.Thread(target=t.forward, args=(lp, gp), daemon=True).start()
+    t.run()
 
 if __name__ == "__main__":
     try:

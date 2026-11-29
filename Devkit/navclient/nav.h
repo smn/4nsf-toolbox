@@ -1,0 +1,89 @@
+/* nav.h: declarations shared by the Windows CE side of the navigation client. */
+#ifndef NAV_H
+#define NAV_H
+#include <winsock2.h>
+#include <windows.h>
+#include "navcore.h"
+
+#define NAV_VERSION "0.1"
+
+/* ---- util.c: configuration and log ---------------------------------------- */
+typedef struct {
+    char tile_url[256];         /* {z} {x} {y} */
+    char route_url[400];        /* {from} {to} as "lon,lat"; {bearing} optional */
+    char geocode_url[400];      /* {q}, optional {lat} {lon} */
+    char user_agent[96];
+    char proxy_host[64];
+    int proxy_port;
+    wchar_t gps_port[16];
+    int gps_baud;
+    wchar_t dir[MAX_PATH];      /* folder of the exe, with trailing backslash */
+    wchar_t cache_dir[MAX_PATH];
+    int http_port, appcom_port;
+    double home_lat, home_lon;
+    int zoom, min_zoom, max_zoom;
+    int heading_up, voice, night, precision, mem_tiles, voice_dump;
+    char cafile[MAX_PATH];
+} config_t;
+extern config_t cfg;
+void cfg_load(void);
+void nlog(const char *fmt, ...);
+void to_wide(const char *utf8, wchar_t *out, int n);
+void to_utf8(const wchar_t *w, char *out, int n);
+
+/* ---- net.c: HTTP(S) client with keep-alive --------------------------------- */
+typedef struct { int status; char *body; int len; char ctype[48]; } http_resp_t;
+void net_init(void);
+/* 0 = got an answer (see status), <0 = no connection; free r->body afterwards */
+int http_get(const char *url, http_resp_t *r);
+void url_encode(const char *in, char *out, int outlen);
+extern volatile LONG net_fail_streak;   /* consecutive failed requests */
+extern volatile DWORD net_last_ok;      /* GetTickCount of the last good answer, 0 = never */
+
+/* ---- tiles.c ---------------------------------------------------------------- */
+#define TILE 256
+void tiles_init(HWND notify);
+/* pixels (RGB565, 256x256) if the tile is in memory; otherwise NULL and the
+ * tile is queued for loading; the window gets WM_APP_TILE when it arrives */
+const uint16_t *tile_get(int z, int x, int y);
+const uint16_t *tile_peek(int z, int x, int y);         /* memory only, never queues */
+void tile_prefetch(int z, int x, int y);                /* download to the disk cache */
+void tiles_flush(void);                                 /* drop decoded tiles (day/night switch) */
+void tiles_stats(int *queued, int *mem, int *net, int *disk);
+
+/* ---- gps.c ------------------------------------------------------------------ */
+typedef struct {
+    int valid;                  /* has a current fix */
+    double lat, lon;
+    float speed;                /* m/s */
+    float heading;              /* degrees, kept while standing */
+    int sats, fixes;
+    DWORD tick;                 /* when the last sentence arrived */
+} gps_t;
+void gps_init(HWND notify);
+void gps_get(gps_t *out);
+
+/* ---- voice.c ---------------------------------------------------------------- */
+void voice_init(void);
+void voice_say(const utter_t *u);
+void voice_say_clip(const char *clip);
+
+/* ---- search.c --------------------------------------------------------------- */
+typedef struct { double lat, lon; char name[160]; } place_t;
+int geocode(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
+
+/* ---- httpd.c, appcom.c: destinations from outside --------------------------- */
+typedef struct { int have_ll; double lat, lon; char query[240]; char name[96]; } dest_t;
+void httpd_init(HWND notify);
+void appcom_init(HWND notify);
+void app_status_json(char *out, int len);               /* main.c */
+
+/* ---- window messages -------------------------------------------------------- */
+#define WM_APP_TILE   (WM_APP + 1)
+#define WM_APP_GPS    (WM_APP + 2)
+#define WM_APP_ROUTE  (WM_APP + 3)  /* wParam request id, lParam route_t* or NULL */
+#define WM_APP_DEST   (WM_APP + 4)  /* lParam dest_t* (malloc) */
+#define WM_APP_PLACES (WM_APP + 5)  /* wParam count, lParam place_t* (malloc) */
+#define WM_APP_STOP   (WM_APP + 6)
+
+#endif

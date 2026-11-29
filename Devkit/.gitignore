@@ -1,5 +1,6 @@
 bin/
 __pycache__/
-# fetched by lib/fetch-mbedtls.sh
+# fetched by lib/fetch-mbedtls.sh and lib/fetch-stb.sh
 lib/mbedtls/
 lib/cacert.pem
+lib/stb/

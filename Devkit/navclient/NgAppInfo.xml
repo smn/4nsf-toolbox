@@ -1,0 +1,46 @@
+<?xml version='1.0' encoding='ISO-8859-1'?>
+<AppCom>
+  <Application Name="NavClient">
+    <Exe>\My Flash Disk\Apps\NavClient\navclient.exe</Exe>
+    <WindowName>NavClient</WindowName>
+    <ClassName>NavClient</ClassName>
+    <Port>27110</Port>
+
+    <IsVisible>1</IsVisible>
+    <Autostart>0</Autostart>
+    <IconName>\My Flash Disk\Apps\NavClient\icon_navclient-app.png</IconName>
+
+		<AppName lc="ara-ARA">Online Navigation</AppName>
+		<AppName lc="bul-BGR">Online Navigation</AppName>
+		<AppName lc="afr-ZAF">Online Navigation</AppName>
+		<AppName lc="eng-GBR">Online Navigation</AppName>
+		<AppName lc="eng-USA">Online Navigation</AppName>
+		<AppName lc="dan-DNK">Online Navigation</AppName>
+		<AppName lc="cze-CZE">Online Navigation</AppName>
+		<AppName lc="dut-BEL">Online Navigation</AppName>
+		<AppName lc="dut-NLD">Online Navigation</AppName>
+		<AppName lc="fin-FIN">Online Navigation</AppName>
+		<AppName lc="fre-CAN">Online Navigation</AppName>
+		<AppName lc="fre-FRA">Online Navigation</AppName>
+		<AppName lc="ger-DEU">Online Navigation</AppName>
+		<AppName lc="gre-GRC">Online Navigation</AppName>
+		<AppName lc="hun-HUN">Online Navigation</AppName>
+		<AppName lc="ita-ITA">Online Navigation</AppName>
+		<AppName lc="lav-LVA">Online Navigation</AppName>
+		<AppName lc="lit-LTU">Online Navigation</AppName>
+		<AppName lc="nob-NOR">Online Navigation</AppName>
+		<AppName lc="pol-POL">Online Navigation</AppName>
+		<AppName lc="por-BRA">Online Navigation</AppName>
+		<AppName lc="por-PRT">Online Navigation</AppName>
+		<AppName lc="rum-ROU">Online Navigation</AppName>
+		<AppName lc="rus-RUS">Online Navigation</AppName>
+		<AppName lc="slo-SVK">Online Navigation</AppName>
+		<AppName lc="slv-SVN">Online Navigation</AppName>
+		<AppName lc="spa-ESP">Online Navigation</AppName>
+		<AppName lc="spa-MEX">Online Navigation</AppName>
+		<AppName lc="swe-SWE">Online Navigation</AppName>
+		<AppName lc="tur-TUR">Online Navigation</AppName>
+		<AppName lc="scr-HRV">Online Navigation</AppName>
+
+  </Application>
+</AppCom>

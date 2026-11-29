@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Build a qemu-system-arm with the one-line virtio fix that makes VM snapshots
-# of the Compact 7 image restorable (see qemu-virtio-loadvm.patch). The
-# binary lands in work/qemu/ and run-emulator.sh prefers it automatically.
+# Build a qemu-system-arm with two small fixes: the one-line virtio change that
+# makes VM snapshots of the Compact 7 image restorable (qemu-virtio-loadvm.patch)
+# and a PL011 change that lets the serial ports carry data 16 bytes at a time
+# (qemu-pl011-fifo.patch). The binary lands in work/qemu/ and run-emulator.sh
+# prefers it automatically.
 #
 #   Emulator/build-qemu.sh            # ~20 min on 4 cores, ~2 GB in work/qemu-src
 #
@@ -23,6 +25,10 @@ cd "$SRC"
 if ! grep -q "virtio_host_has_feature(vdev, VIRTIO_F_VERSION_1)) {" hw/virtio/virtio.c; then
   echo ">> applying qemu-virtio-loadvm.patch"
   patch -p1 < "$HERE/qemu-virtio-loadvm.patch"
+fi
+if ! grep -q "pl011_get_fifo_depth(s) - s->read_count" hw/char/pl011.c; then
+  echo ">> applying qemu-pl011-fifo.patch"
+  patch -p1 < "$HERE/qemu-pl011-fifo.patch"
 fi
 if [ ! -f build/build.ninja ]; then
   echo ">> configure (arm-softmmu only, VNC, no GTK/SDL)"

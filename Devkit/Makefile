@@ -40,10 +40,10 @@ mbedtls:
 $(BIN)/mbedtls-obj:
 	mkdir -p $(BIN)/mbedtls-obj
 
-$(BIN)/mbedtls-obj/%.o: $(MBEDTLS_DIR)/library/%.c lib/mbedtls_config_ce.h | $(BIN)/mbedtls-obj
+$(BIN)/mbedtls-obj/%.o: $(MBEDTLS_DIR)/library/%.c lib/mbedtls_config_ce.h lib/threading_alt.h | $(BIN)/mbedtls-obj
 	$(CC) $(CFLAGS) $(MBEDTLS_CFLAGS) -c -o $@ $<
 
-$(BIN)/mbedtls-obj/mbedtls_ce.o: lib/mbedtls_ce.c lib/mbedtls_config_ce.h | $(BIN)/mbedtls-obj
+$(BIN)/mbedtls-obj/mbedtls_ce.o: lib/mbedtls_ce.c lib/mbedtls_config_ce.h lib/threading_alt.h | $(BIN)/mbedtls-obj
 	$(CC) $(CFLAGS) $(MBEDTLS_CFLAGS) -c -o $@ $<
 
 $(MBEDTLS_LIB): $(MBEDTLS_OBJ)
@@ -69,6 +69,34 @@ tunnel: $(BIN)/sertun.exe
 $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lws2
 	$(STRIP) $@
+
+# --- navclient: serverless turn-by-turn navigation --------------------------
+# bin/NavClient/ is the folder to copy into \My Flash Disk\Apps on the device
+NAV := navclient
+NAV_SRC := $(NAV)/main.c $(NAV)/util.c $(NAV)/net.c $(NAV)/tiles.c $(NAV)/gps.c $(NAV)/voice.c \
+           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c
+NAV_OUT := $(BIN)/NavClient
+
+navclient:
+	@lib/fetch-mbedtls.sh
+	@lib/fetch-stb.sh
+	@$(MAKE) --no-print-directory $(NAV_OUT)/navclient.exe navclient-files
+
+$(NAV_OUT):
+	mkdir -p $(NAV_OUT)
+
+$(NAV_OUT)/navclient.exe: $(NAV_SRC) $(NAV)/nav.h $(NAV)/navcore.h $(BIN)/ca_bundle.c $(MBEDTLS_LIB) | $(NAV_OUT)
+	$(CC) $(CFLAGS) -Wno-format-truncation -Wno-stringop-truncation $(MBEDTLS_CFLAGS) -Ilib/stb $(LDFLAGS) -o $@ $(NAV_SRC) $(BIN)/ca_bundle.c $(MBEDTLS_LIB) -lws2
+	$(STRIP) $@
+
+navclient-files: | $(NAV_OUT)
+	cp $(NAV)/navclient.ini $(NAV)/NgAppInfo.xml $(NAV)/icon_navclient-app.png $(NAV_OUT)/
+	@if command -v espeak-ng >/dev/null; then $(NAV)/mkvoice.sh $(NAV_OUT)/voice; \
+	 else echo "espeak-ng not installed: no voice clips (apt install espeak-ng)"; fi
+
+# the portable core (JSON, route, guidance) on the host, against a live OSRM route
+navclient-test:
+	$(NAV)/test/run.sh
 
 # small guest utilities: AppCom UDP spy, kill-by-window
 tools: $(BIN)/acspy.exe $(BIN)/pskill.exe $(BIN)/acsend.exe
@@ -122,4 +150,4 @@ deploy: all
 clean:
 	rm -rf $(BIN)
 
-.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel tools deploy clean
+.PHONY: all hello hellocpp agent ports mbedtls https_get tunnel tools navclient navclient-files navclient-test deploy clean

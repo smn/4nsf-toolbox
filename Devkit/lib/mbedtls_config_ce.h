@@ -1,10 +1,12 @@
 /*
  * mbedTLS 3.6 configuration for Windows CE 6/7 on ARM (CeGCC).
  *
- * TLS 1.2 client only: ECDHE/RSA key exchange, AES-GCM/CBC, SHA-2, X.509
- * with a bundled CA set. No file system, no sockets, no timers, no PSA, no
- * server side: the application provides the transport (BIO callbacks over
- * winsock), mbedtls_ce.c provides entropy (CeGenRandom) and the clock.
+ * TLS 1.2 and 1.3 client only: ECDHE/RSA key exchange, AES-GCM/CBC,
+ * ChaCha20-Poly1305, SHA-2, X.509 with a bundled CA set. No file system, no
+ * sockets, no timers, no server side: the application provides the transport
+ * (BIO callbacks over winsock); mbedtls_ce.c provides entropy (CeGenRandom),
+ * the clock and the mutexes. TLS 1.3 needs the PSA crypto core, so call
+ * mbedtls_ce_init() (which runs psa_crypto_init) once before anything else.
  * Selected with -DMBEDTLS_CONFIG_FILE='"mbedtls_config_ce.h"'.
  */
 #ifndef MBEDTLS_CONFIG_CE_H
@@ -20,6 +22,8 @@
 #define MBEDTLS_HAVE_ASM                   /* ARM umlal in bignum */
 #define MBEDTLS_NO_PLATFORM_ENTROPY        /* no /dev/urandom, no CryptoAPI header */
 #define MBEDTLS_ENTROPY_HARDWARE_ALT       /* mbedtls_hardware_poll() -> CeGenRandom */
+#define MBEDTLS_THREADING_C                /* several connections on several threads */
+#define MBEDTLS_THREADING_ALT              /* CE critical sections: threading_alt.h, mbedtls_ce.c */
 #define MBEDTLS_ERROR_C                    /* mbedtls_strerror for diagnostics */
 #define MBEDTLS_DEBUG_C                    /* optional handshake tracing */
 
@@ -52,6 +56,11 @@
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #define MBEDTLS_ECP_NIST_OPTIM
 #define MBEDTLS_CTR_DRBG_C
+#define MBEDTLS_HKDF_C
+#define MBEDTLS_CHACHA20_C
+#define MBEDTLS_POLY1305_C
+#define MBEDTLS_CHACHAPOLY_C
+#define MBEDTLS_PSA_CRYPTO_C               /* TLS 1.3 key schedule and key exchange */
 #define MBEDTLS_ENTROPY_C
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C
@@ -65,6 +74,7 @@
 /* X.509 */
 #define MBEDTLS_X509_USE_C
 #define MBEDTLS_X509_CRT_PARSE_C
+#define MBEDTLS_X509_RSASSA_PSS_SUPPORT    /* TLS 1.3 servers with RSA certificates sign with PSS */
 #define MBEDTLS_X509_CHECK_KEY_USAGE
 #define MBEDTLS_X509_CHECK_EXTENDED_KEY_USAGE
 
@@ -72,6 +82,9 @@
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_SSL_PROTO_TLS1_3
+#define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_RSA_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
