@@ -36,7 +36,71 @@ typedef struct {
 } conn_t;
 
 static conn_t g_conn[NCONN];
-static CRITICAL_SECTION g_lock, g_rnglock, g_hslock;
+static CRITICAL_SECTION g_lock, g_rnglock, g_hslock, g_sesslock;
+
+/* TLS sessions to resume, one per server: a resumed handshake needs no
+ * certificate chain, which is most of the seconds a full one costs here */
+#define NSESS 6
+static struct { char host[128]; int have; DWORD when; mbedtls_ssl_session s; } g_sess[NSESS];
+
+static void sess_save(mbedtls_ssl_context *ssl, const char *host)
+{
+    int i, slot = 0;
+    EnterCriticalSection(&g_sesslock);
+    for (i = 0; i < NSESS; i++) {
+        if (g_sess[i].have && !strcmp(g_sess[i].host, host)) { slot = i; break; }
+        if (!g_sess[i].have) slot = i;
+        else if (g_sess[slot].have && g_sess[i].when < g_sess[slot].when) slot = i;
+    }
+    if (g_sess[slot].have) mbedtls_ssl_session_free(&g_sess[slot].s);
+    mbedtls_ssl_session_init(&g_sess[slot].s);
+    g_sess[slot].have = mbedtls_ssl_get_session(ssl, &g_sess[slot].s) == 0;
+    if (!g_sess[slot].have) mbedtls_ssl_session_free(&g_sess[slot].s);
+    strncpy(g_sess[slot].host, host, sizeof g_sess[slot].host - 1);
+    g_sess[slot].when = GetTickCount();
+    LeaveCriticalSection(&g_sesslock);
+}
+
+/* offer the stored session of this server, if any; 1 when one was set */
+static int sess_offer(mbedtls_ssl_context *ssl, const char *host)
+{
+    int i, used = 0;
+    EnterCriticalSection(&g_sesslock);
+    for (i = 0; i < NSESS; i++)
+        if (g_sess[i].have && !strcmp(g_sess[i].host, host)) {
+            used = mbedtls_ssl_set_session(ssl, &g_sess[i].s) == 0;
+            break;
+        }
+    LeaveCriticalSection(&g_sesslock);
+    return used;
+}
+
+static void sess_drop(const char *host)
+{
+    int i;
+    EnterCriticalSection(&g_sesslock);
+    for (i = 0; i < NSESS; i++)
+        if (g_sess[i].have && !strcmp(g_sess[i].host, host)) { mbedtls_ssl_session_free(&g_sess[i].s); g_sess[i].have = 0; }
+    LeaveCriticalSection(&g_sesslock);
+}
+
+/* the handshake, one step at a time, noting the steps that take long: "s3:1200"
+ * is 1.2 s in mbedTLS handshake state 3 (waiting for the server counts too) */
+static int handshake_timed(mbedtls_ssl_context *ssl, char *out, int n)
+{
+    int rc = 0, o = 0;
+    out[0] = 0;
+    while (!mbedtls_ssl_is_handshake_over(ssl)) {
+        int st = (int) ssl->MBEDTLS_PRIVATE(state);
+        DWORD t = GetTickCount();
+        rc = mbedtls_ssl_handshake_step(ssl);
+        t = GetTickCount() - t;
+        if (t >= 100 && o < n - 20) o += snprintf(out + o, n - o, " s%d:%lu", st, t);
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) { rc = 0; continue; }
+        if (rc) break;
+    }
+    return rc;
+}
 static mbedtls_entropy_context g_entropy;
 static mbedtls_ctr_drbg_context g_drbg;
 static mbedtls_ssl_config g_conf;
@@ -97,6 +161,7 @@ void net_init(void)
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&g_rnglock);
     InitializeCriticalSection(&g_hslock);
+    InitializeCriticalSection(&g_sesslock);
     if (mbedtls_ce_init() != 0) nlog("net: PSA crypto init failed");
     mbedtls_entropy_init(&g_entropy);
     mbedtls_ctr_drbg_init(&g_drbg);
@@ -125,6 +190,14 @@ void net_init(void)
     mbedtls_ssl_conf_authmode(&g_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_ca_chain(&g_conf, &g_ca, NULL);
     mbedtls_ssl_conf_rng(&g_conf, rng, NULL);
+    {
+        /* x25519 first: the cheapest key exchange for this processor */
+        static const uint16_t groups[] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+                                           MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&g_conf, groups);
+    }
+    /* TLS 1.3 servers hand out session tickets after the handshake; c_fill stores them */
+    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&g_conf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
     g_tls_ready = 1;
     nlog("net: TLS ready, mbedtls %s", MBEDTLS_VERSION_STRING);
 }
@@ -156,7 +229,8 @@ static int c_fill(conn_t *c)
     int n;
     do {
         n = c->tls ? mbedtls_ssl_read(&c->ssl, c->rb, sizeof c->rb) : sock_recv(c->s, (char *) c->rb, sizeof c->rb);
-    } while (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE);
+        if (c->tls && n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) sess_save(&c->ssl, c->host);
+    } while (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
     if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) n = 0;
     c->rpos = 0; c->rlen = n > 0 ? n : 0;
     return n;
@@ -255,9 +329,11 @@ static SOCKET tcp_connect(const char *host, int port)
     return s;
 }
 
-static int conn_open(conn_t *c, const char *host, int port, int tls)
+static int conn_open_once(conn_t *c, const char *host, int port, int tls, int resume, int *resumed)
 {
     DWORD hs0 = 0;
+    char steps[160] = "";
+    *resumed = 0;
     c->s = INVALID_SOCKET; c->tls = 0; c->rpos = c->rlen = 0;
     if (cfg.proxy_port) {
         char req[300], line[300];
@@ -286,21 +362,22 @@ static int conn_open(conn_t *c, const char *host, int port, int tls)
             goto fail;
         }
         mbedtls_ssl_set_bio(&c->ssl, &c->s, bio_send, bio_recv, NULL);
+        if (resume) *resumed = sess_offer(&c->ssl, host);
         /* one handshake at a time: they share the CA keys and the CPU */
         EnterCriticalSection(&g_hslock);
         hs0 = GetTickCount();
-        do rc = mbedtls_ssl_handshake(&c->ssl);
-        while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+        rc = handshake_timed(&c->ssl, steps, sizeof steps);
         hs0 = GetTickCount() - hs0;
         LeaveCriticalSection(&g_hslock);
         if (rc) {
             char e[100];
             mbedtls_strerror(rc, e, sizeof e);
-            nlog("net: TLS handshake with %s failed after %lu ms: %s", host, hs0, e);
+            nlog("net: TLS handshake with %s failed after %lu ms%s: %s", host, hs0, *resumed ? " (offered a stored session)" : "", e);
             goto fail;
         }
     }
-    if (tls) nlog("net: %s %s %s, handshake %lu ms", host, mbedtls_ssl_get_version(&c->ssl), mbedtls_ssl_get_ciphersuite(&c->ssl), hs0);
+    if (tls) nlog("net: %s %s %s, handshake %lu ms%s, steps:%s", host, mbedtls_ssl_get_version(&c->ssl),
+                  mbedtls_ssl_get_ciphersuite(&c->ssl), hs0, *resumed ? " (offered a stored session)" : "", steps);
     strncpy(c->host, host, sizeof c->host - 1);
     c->host[sizeof c->host - 1] = 0;
     c->port = port;
@@ -309,6 +386,16 @@ static int conn_open(conn_t *c, const char *host, int port, int tls)
 fail:
     conn_close(c);
     return -1;
+}
+
+static int conn_open(conn_t *c, const char *host, int port, int tls)
+{
+    int resumed;
+    if (conn_open_once(c, host, port, tls, 1, &resumed) == 0) return 0;
+    if (!resumed) return -1;
+    /* the stored session may be what the server did not like: once more without it */
+    sess_drop(host);
+    return conn_open_once(c, host, port, tls, 0, &resumed);
 }
 
 /* take an idle connection to host:port, or a free slot (evicting the oldest idle one) */
@@ -322,7 +409,7 @@ static conn_t *conn_take(const char *host, int port, int tls, int fresh, int *re
         for (i = 0; i < NCONN; i++)
             if (g_conn[i].open && !g_conn[i].busy && g_conn[i].port == port && g_conn[i].tls == tls &&
                 !strcmp(g_conn[i].host, host)) {
-                if (GetTickCount() - g_conn[i].last > 50000) { conn_close(&g_conn[i]); continue; }  /* stale */
+                if (GetTickCount() - g_conn[i].last > 110000) { conn_close(&g_conn[i]); continue; }  /* stale */
                 c = &g_conn[i]; *reused = 1; break;
             }
     if (!c) {

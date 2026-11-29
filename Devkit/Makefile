@@ -27,7 +27,11 @@ all: hello hellocpp agent ports tunnel tools
 MBEDTLS_DIR := lib/mbedtls
 MBEDTLS_SRC := $(wildcard $(MBEDTLS_DIR)/library/*.c) lib/mbedtls_ce.c
 MBEDTLS_OBJ := $(patsubst %.c,$(BIN)/mbedtls-obj/%.o,$(notdir $(MBEDTLS_SRC)))
-MBEDTLS_CFLAGS := -I$(MBEDTLS_DIR)/include -I$(MBEDTLS_DIR)/library -Ilib \
+# the device's processor is an ARM1176 (ARMv6): the big-number code of mbedTLS
+# has a faster multiply for it, and a TLS handshake is all big-number work.
+# Only mbedTLS and the programs that use it are built this way.
+MBEDTLS_ARCH := -march=armv6 -mtune=arm1176jzf-s
+MBEDTLS_CFLAGS := $(MBEDTLS_ARCH) -I$(MBEDTLS_DIR)/include -I$(MBEDTLS_DIR)/library -Ilib \
                   -DMBEDTLS_CONFIG_FILE='"mbedtls_config_ce.h"'
 MBEDTLS_LIB := $(BIN)/libmbedtls_ce.a
 

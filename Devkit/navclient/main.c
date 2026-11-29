@@ -56,6 +56,11 @@ static uint32_t pin_wx, pin_wy;
 static wchar_t g_text[100];             /* keyboard input */
 static int g_keys_sym, g_steps_page;
 static place_t g_places[5];
+/* suggestions while typing: asked 0.6 s after the last key, one request at a time */
+static place_t g_sugg[2];
+static int g_nsugg, g_sugg_busy;
+static char g_sugg_for[300];
+static void sugg_touch(void);
 static int g_nplaces;
 
 typedef struct { int id, x, y, w, h; } btn_t;
@@ -69,7 +74,7 @@ static uint32_t g_drag_wx, g_drag_wy;
 enum { B_MENU = 1, B_ZIN, B_ZOUT, B_CENTER, B_GO, B_NOPIN,
        M_DEST = 20, M_STOP, M_VOICE, M_NIGHT, M_HEAD, M_REPEAT, M_BACK, M_EXIT, M_OVERVIEW, M_STEPS,
        S_PREV = 40, S_NEXT, S_BACK,
-       K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310 };
+       K_KEY = 100, K_BKSP = 200, K_SPACE, K_SYM, K_SEARCH, K_CANCEL, R_PLACE = 300, R_CANCEL = 310, K_SUGG = 320 };
 
 /* ---- small helpers ----------------------------------------------------------- */
 static void update_night(void);
@@ -566,7 +571,8 @@ static void draw_map_screen(void)
     } else {
         int q, mem, net, disk;
         tiles_stats(&q, &mem, &net, &disk);
-        if (g_gps.valid) snprintf(buf, sizeof buf, "GPS %d sats   %.4f  %.4f%s", g_gps.sats, p_lat, p_lon, q ? "   loading" : "");
+        if (g_gps.valid && g_gps.sats < 0) snprintf(buf, sizeof buf, "Position from Navigon   %.4f  %.4f%s", p_lat, p_lon, q ? "   loading" : "");
+        else if (g_gps.valid) snprintf(buf, sizeof buf, "GPS %d sats   %.4f  %.4f%s", g_gps.sats, p_lat, p_lon, q ? "   loading" : "");
         else snprintf(buf, sizeof buf, "No GPS fix%s", q ? "   loading" : "");
         card(6, H - 36, text_w(f_small, buf) + 24, 30, 12);
         text(18, H - 36, W - 80, 30, f_small, rgb(200, 210, 222), buf, DT_VCENTER);
@@ -645,25 +651,32 @@ static const char *const k_rows[2][3] = { { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM,
 static void draw_keys(void)
 {
     char t[300];
-    int kw = W / 10, kh = 45;
+    int kw = W / 10, kh = 42, top = 104;
     fill(0, 0, W, H, rgb(12, 14, 18));
-    gfx_rrect(4, 4, W - 8, 38, 9, gfx_rgb(244, 244, 244), 32);
+    gfx_rrect(4, 3, W - 8, 30, 9, gfx_rgb(244, 244, 244), 32);
     to_utf8(g_text, t, sizeof t - 2);
     strcat(t, "_");
-    text(14, 4, W - 28, 38, f_med, t[1] ? rgb(0, 0, 0) : rgb(120, 120, 120), t[1] ? t : "Address or place", DT_VCENTER);
+    text(14, 3, W - 28, 30, f_med, t[1] ? rgb(0, 0, 0) : rgb(120, 120, 120), t[1] ? t : "Address or place", DT_VCENTER);
+    /* two suggestions between the text and the keys; a tap on one starts the route */
+    for (int i = 0; i < 2; i++) {
+        if (i < g_nsugg) button(K_SUGG + i, 4, 36 + i * 33, W - 8, 31, g_sugg[i].name, f_small, 1);
+        else if (i == 0) text(14, 36, W - 28, 31, f_small, rgb(120, 126, 136),
+                              !cfg.suggest_url[0] ? "" : g_sugg_busy ? "Searching..." : wcslen(g_text) < 3 ? "Type a street and a town, in any order" : "",
+                              DT_VCENTER);
+    }
     for (int r = 0; r < 3; r++) {
         const char *row = k_rows[g_keys_sym][r];
         int n = (int) strlen(row), x0 = (W - n * kw) / 2 - (r == 2 ? kw / 2 : 0);
         for (int i = 0; i < n; i++) {
             char l[2] = { row[i], 0 };
-            button(K_KEY + (unsigned char) row[i], x0 + i * kw, 46 + r * kh, kw - 3, kh - 3, l, f_med, 1);
+            button(K_KEY + (unsigned char) row[i], x0 + i * kw, top + r * kh, kw - 3, kh - 3, l, f_med, 1);
         }
-        if (r == 2) button(K_BKSP, x0 + n * kw, 46 + r * kh, kw - 3, kh - 3, "<", f_med, 1);
+        if (r == 2) button(K_BKSP, x0 + n * kw, top + r * kh, kw - 3, kh - 3, "<", f_med, 1);
     }
-    button(K_CANCEL, 2, 46 + 3 * kh, 80, kh - 3, "Cancel", f_small, 1);
-    button(K_SYM, 85, 46 + 3 * kh, 60, kh - 3, g_keys_sym ? "ABC" : "123", f_small, 1);
-    button(K_SPACE, 148, 46 + 3 * kh, 198, kh - 3, "space", f_small, 1);
-    button(K_SEARCH, 349, 46 + 3 * kh, W - 351, kh - 3, "Search", f_med, g_text[0] != 0);
+    button(K_CANCEL, 2, top + 3 * kh, 80, kh - 3, "Cancel", f_small, 1);
+    button(K_SYM, 85, top + 3 * kh, 60, kh - 3, g_keys_sym ? "ABC" : "123", f_small, 1);
+    button(K_SPACE, 148, top + 3 * kh, 198, kh - 3, "space", f_small, 1);
+    button(K_SEARCH, 349, top + 3 * kh, W - 351, kh - 3, "Search", f_med, g_text[0] != 0);
     if (g_toast[0] && (int) (g_toast_until - GetTickCount()) > 0) pill(W / 2, 8, g_toast, gfx_rgb(120, 40, 40), rgb(255, 255, 255));
 }
 
@@ -810,6 +823,40 @@ static DWORD WINAPI search_thread(LPVOID arg)
     return 0;
 }
 
+static DWORD WINAPI suggest_thread(LPVOID arg)
+{
+    char *q = arg, err[160];
+    place_t *pl = calloc(3, sizeof *pl);
+    int n = geocode_at(cfg.suggest_url, q, p_lat, p_lon, pl, 2, err, sizeof err);
+    if (n < 0) n = 0;
+    strncpy(pl[2].name, q, sizeof pl[2].name - 1);          /* what was asked, to spot a stale answer */
+    PostMessageW(g_wnd, WM_APP_SUGGEST, n, (LPARAM) pl);
+    free(q);
+    return 0;
+}
+
+/* the text changed: ask again once the typing pauses */
+static void sugg_touch(void)
+{
+    if (!cfg.suggest_url[0]) return;
+    if (wcslen(g_text) < 3) { g_nsugg = 0; KillTimer(g_wnd, 2); return; }
+    SetTimer(g_wnd, 2, 600, NULL);
+}
+
+static void sugg_ask(void)
+{
+    char *q;
+    KillTimer(g_wnd, 2);
+    if (g_screen != SCR_KEYS || wcslen(g_text) < 3) return;
+    if (g_sugg_busy) return;                                /* the answer's arrival asks again if needed */
+    q = malloc(300);
+    to_utf8(g_text, q, 300);
+    if (!strcmp(q, g_sugg_for)) { free(q); return; }
+    strcpy(g_sugg_for, q);
+    g_sugg_busy = 1;
+    CloseHandle(CreateThread(NULL, 0, suggest_thread, q, 0, NULL));
+}
+
 /* ---- position updates -------------------------------------------------------- */
 static void prefetch_ahead(void)
 {
@@ -939,11 +986,12 @@ static void click(int id)
     if (id >= K_KEY && id < K_BKSP) {
         int n = (int) wcslen(g_text);
         if (n < 90) { g_text[n] = (wchar_t) (id - K_KEY); g_text[n + 1] = 0; }
+        sugg_touch();
         return;
     }
-    if (id >= R_PLACE && id < R_PLACE + 5) {
+    if ((id >= R_PLACE && id < R_PLACE + 5) || (id >= K_SUGG && id < K_SUGG + 2)) {
         dest_t d;
-        place_t *p = &g_places[id - R_PLACE];
+        place_t *p = id >= K_SUGG ? &g_sugg[id - K_SUGG] : &g_places[id - R_PLACE];
         char *c;
         memset(&d, 0, sizeof d);
         d.have_ll = 1; d.lat = p->lat; d.lon = p->lon;
@@ -969,7 +1017,7 @@ static void click(int id)
         request_route(&d, 0);
         break;
     }
-    case M_DEST: g_text[0] = 0; g_keys_sym = 0; g_toast[0] = 0; g_screen = SCR_KEYS; break;
+    case M_DEST: g_text[0] = 0; g_keys_sym = 0; g_toast[0] = 0; g_nsugg = 0; g_sugg_for[0] = 0; g_screen = SCR_KEYS; break;
     case M_STOP: stop_guidance(); g_screen = SCR_MAP; break;
     case M_VOICE: cfg.voice = !cfg.voice; break;
     case M_NIGHT: cfg.night = cfg.night == 2 ? 0 : cfg.night == 0 ? 1 : 2; update_night(); break;
@@ -982,8 +1030,8 @@ static void click(int id)
     case S_NEXT: g_steps_page++; break;
     case S_BACK: g_screen = SCR_MAP; break;
     case M_EXIT: PostMessageW(g_wnd, WM_CLOSE, 0, 0); break;
-    case K_BKSP: { int n = (int) wcslen(g_text); if (n) g_text[n - 1] = 0; break; }
-    case K_SPACE: { int n = (int) wcslen(g_text); if (n && n < 90) { g_text[n] = L' '; g_text[n + 1] = 0; } break; }
+    case K_BKSP: { int n = (int) wcslen(g_text); if (n) g_text[n - 1] = 0; sugg_touch(); break; }
+    case K_SPACE: { int n = (int) wcslen(g_text); if (n && n < 90) { g_text[n] = L' '; g_text[n + 1] = 0; } sugg_touch(); break; }
     case K_SYM: g_keys_sym = !g_keys_sym; break;
     case K_CANCEL: case R_CANCEL: g_screen = SCR_MAP; break;
     case K_SEARCH: {
@@ -1003,13 +1051,28 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(w, &ps);
-        render();
-        BitBlt(dc, 0, 0, W, H, g_dc, 0, 0, SRCCOPY);
+        {
+            /* how long a frame takes, summed up in the log twice a minute */
+            static DWORD frames, total, worst, since;
+            DWORD t = GetTickCount();
+            render();
+            BitBlt(dc, 0, 0, W, H, g_dc, 0, 0, SRCCOPY);
+            t = GetTickCount() - t;
+            frames++; total += t;
+            if (t > worst) worst = t;
+            if (!since) since = GetTickCount();
+            if (GetTickCount() - since > 30000) {
+                nlog("draw: %lu frames, average %lu ms, slowest %lu ms, screen %d, zoom %d, heading up %d", frames, total / frames,
+                     worst, (int) g_screen, v_zoom, cfg.heading_up);
+                frames = total = worst = 0; since = GetTickCount();
+            }
+        }
         EndPaint(w, &ps);
         return 0;
     }
     case WM_ERASEBKGND: return 1;
     case WM_TIMER:
+        if (wp == 2) { sugg_ask(); return 0; }
         if (++g_ticks % 20 == 1) update_night();
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -1032,6 +1095,20 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (g_screen == SCR_RESULTS) {
             if (wp == 0) { g_screen = SCR_KEYS; toast("%s", pl[0].name); }
             else { memcpy(g_places, pl, sizeof g_places); g_nplaces = (int) wp; }
+        }
+        free(pl);
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
+    case WM_APP_SUGGEST: {
+        place_t *pl = (place_t *) lp;
+        char now[300];
+        g_sugg_busy = 0;
+        to_utf8(g_text, now, sizeof now);
+        if (g_screen == SCR_KEYS) {
+            memcpy(g_sugg, pl, sizeof g_sugg);
+            g_nsugg = (int) wp > 2 ? 2 : (int) wp;
+            if (strncmp(now, pl[2].name, sizeof pl[2].name - 1)) sugg_touch();     /* typed on meanwhile */
         }
         free(pl);
         InvalidateRect(w, NULL, FALSE);

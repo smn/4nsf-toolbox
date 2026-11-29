@@ -17,6 +17,7 @@ typedef struct {
     int show_speed;
     char route_url[400];        /* {from} {to} as "lon,lat"; {bearing} optional */
     char geocode_url[400];      /* {q}, optional {lat} {lon} */
+    char suggest_url[400];      /* the same, asked while typing; empty: no suggestions */
     char user_agent[96];
     char proxy_host[64];
     int proxy_port;
@@ -40,7 +41,7 @@ void to_utf8(const wchar_t *w, char *out, int n);
 /* ---- net.c: HTTP(S) client with keep-alive --------------------------------- */
 typedef struct { int status; char *body; int len; char ctype[48]; } http_resp_t;
 void net_init(void);
-void link_init(void);                   /* link.c: logs changes of the dial-up link and the addresses */
+void link_init(void);                   /* link.c: logs changes of the addresses */
 /* 0 = got an answer (see status), <0 = no connection; free r->body afterwards */
 int http_get(const char *url, http_resp_t *r);
 void url_encode(const char *in, char *out, int outlen);
@@ -64,12 +65,14 @@ typedef struct {
     double lat, lon;
     float speed;                /* m/s */
     float heading;              /* degrees, kept while standing */
-    int sats, fixes;
+    int sats, fixes;            /* sats -1: the position comes from Navigon */
     int year, month, day, hour, minute;     /* UTC from the receiver, year 0 = not known yet */
     DWORD tick;                 /* when the last sentence arrived */
 } gps_t;
 void gps_init(HWND notify);
 void gps_get(gps_t *out);
+void gps_feed_position(double lat, double lon);     /* from Navigon over AppCom */
+void gps_feed_speed(int kmh);
 
 /* ---- voice.c ---------------------------------------------------------------- */
 void voice_init(void);
@@ -78,6 +81,7 @@ void voice_say_clip(const char *clip);
 
 /* ---- search.c --------------------------------------------------------------- */
 typedef struct { double lat, lon; char name[160]; } place_t;
+int geocode_at(const char *tmpl, const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
 int geocode(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen);
 
 /* ---- httpd.c, appcom.c: destinations from outside --------------------------- */
@@ -94,5 +98,6 @@ void app_steps_text(char *out, int len);
 #define WM_APP_DEST   (WM_APP + 4)  /* lParam dest_t* (malloc) */
 #define WM_APP_PLACES (WM_APP + 5)  /* wParam count, lParam place_t* (malloc) */
 #define WM_APP_STOP   (WM_APP + 6)
+#define WM_APP_SUGGEST (WM_APP + 7) /* wParam count, lParam place_t* (malloc), [count] holds the query */
 
 #endif

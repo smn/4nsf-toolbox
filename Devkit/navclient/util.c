@@ -61,6 +61,15 @@ void cfg_load(void)
     GetModuleFileNameW(NULL, cfg.dir, MAX_PATH);
     bs = wcsrchr(cfg.dir, L'\\');
     if (bs) bs[1] = 0;
+    /* keep the logs of the last runs: navclient.log, navclient-1.log (the run before) ... -5 */
+    for (int i = 5; i >= 1; i--) {
+        wchar_t to[300];
+        wsprintfW(to, L"%snavclient-%d.log", cfg.dir, i);
+        if (i > 1) wsprintfW(path, L"%snavclient-%d.log", cfg.dir, i - 1);
+        else wsprintfW(path, L"%snavclient.log", cfg.dir);
+        DeleteFileW(to);
+        MoveFileW(path, to);
+    }
     wsprintfW(path, L"%snavclient.log", cfg.dir);
     g_log = _wfopen(path, L"w");
 
@@ -71,8 +80,8 @@ void cfg_load(void)
     cfg.tile_scale = 1; cfg.show_speed = 1;
     set(cfg.route_url, sizeof cfg.route_url,
         "https://router.project-osrm.org/route/v1/driving/{from};{to}?steps=true&geometries=polyline6&overview=full");
-    set(cfg.geocode_url, sizeof cfg.geocode_url,
-        "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q={q}");
+    set(cfg.geocode_url, sizeof cfg.geocode_url, "https://photon.komoot.io/api/?q={q}&limit=5&lat={lat}&lon={lon}&lang=en");
+    set(cfg.suggest_url, sizeof cfg.suggest_url, "https://photon.komoot.io/api/?q={q}&limit=5&lat={lat}&lon={lon}&lang=en");
     set(cfg.user_agent, sizeof cfg.user_agent, "4nsf-navclient/" NAV_VERSION);
     wcscpy(cfg.gps_port, L"COM1:");
     cfg.gps_baud = 4800;
@@ -106,6 +115,7 @@ void cfg_load(void)
         else if (!strcmp(line, "show_speed")) cfg.show_speed = atoi(v);
         else if (!strcmp(line, "route_url")) set(cfg.route_url, sizeof cfg.route_url, v);
         else if (!strcmp(line, "geocode_url")) set(cfg.geocode_url, sizeof cfg.geocode_url, v);
+        else if (!strcmp(line, "suggest_url")) set(cfg.suggest_url, sizeof cfg.suggest_url, v);
         else if (!strcmp(line, "user_agent")) set(cfg.user_agent, sizeof cfg.user_agent, v);
         else if (!strcmp(line, "cafile")) set(cfg.cafile, sizeof cfg.cafile, v);
         else if (!strcmp(line, "proxy")) {

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "nav.h"
 
 static gps_t g_gps;
@@ -67,6 +68,43 @@ static void sentence(char *line)
         g_gps.sats = atoi(f[7]);
         LeaveCriticalSection(&g_lock);
     }
+}
+
+/* Position and speed from Navigon's AppCom broadcasts (appcom.c). Navigon
+ * keeps the receiver's port to itself while it runs, and sends what it knows
+ * once a second; the heading comes from the movement between positions. */
+void gps_feed_position(double lat, double lon)
+{
+    static double hlat, hlon;
+    static int have;
+    SYSTEMTIME st;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) return;
+    GetSystemTime(&st);
+    EnterCriticalSection(&g_lock);
+    if (!have) { hlat = lat; hlon = lon; have = 1; }
+    else if (dist_m(hlat, hlon, lat, lon) > 6) {
+        uint32_t x, y, x0, y0;
+        world_from_ll(lat, lon, &x, &y);
+        world_from_ll(hlat, hlon, &x0, &y0);
+        /* world y grows to the south */
+        g_gps.heading = (float) (atan2((double) (int32_t) (x - x0), (double) (int32_t) (y0 - y)) * 180 / 3.14159265358979);
+        if (g_gps.heading < 0) g_gps.heading += 360;
+        hlat = lat; hlon = lon;
+    }
+    g_gps.lat = lat; g_gps.lon = lon;
+    g_gps.valid = 1; g_gps.sats = -1; g_gps.fixes++;
+    g_gps.tick = GetTickCount();
+    g_gps.year = st.wYear; g_gps.month = st.wMonth; g_gps.day = st.wDay; g_gps.hour = st.wHour; g_gps.minute = st.wMinute;
+    LeaveCriticalSection(&g_lock);
+    PostMessageW(g_notify, WM_APP_GPS, 0, 0);
+}
+
+void gps_feed_speed(int kmh)
+{
+    if (kmh < 0 || kmh > 400) return;
+    EnterCriticalSection(&g_lock);
+    g_gps.speed = kmh / 3.6f;
+    LeaveCriticalSection(&g_lock);
 }
 
 /* the port did not open: write down what could tell us why. Which serial

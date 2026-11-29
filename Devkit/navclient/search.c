@@ -18,15 +18,40 @@ static void expand(char *out, int n, const char *tmpl, const char *q, double lat
     out[o] = 0;
 }
 
+/* Photon has no ready-made line, only parts: "Unter den Linden 77, 10117 Berlin, DE" */
+static const char *photon_name(jv *props, char *buf, int n)
+{
+    const char *name = j_str(j_get(props, "name"), ""), *street = j_str(j_get(props, "street"), "");
+    const char *num = j_str(j_get(props, "housenumber"), ""), *pc = j_str(j_get(props, "postcode"), "");
+    const char *city = j_str(j_get(props, "city"), ""), *cc = j_str(j_get(props, "countrycode"), "");
+    int o = 0;
+    if (!j_get(props, "osm_key")) return NULL;          /* not a Photon feature */
+    if (!city[0]) city = j_str(j_get(props, "county"), "");
+    if (!city[0]) city = j_str(j_get(props, "state"), "");
+    if (name[0]) o += snprintf(buf + o, n - o, "%s", name);
+    if (street[0] && strcmp(street, name)) o += snprintf(buf + o, n - o, "%s%s", o ? ", " : "", street);
+    if (num[0] && o < n) o += snprintf(buf + o, n - o, " %s", num);
+    if ((pc[0] || city[0]) && strcmp(city, name) && o < n)
+        o += snprintf(buf + o, n - o, "%s%s%s%s", o ? ", " : "", pc, pc[0] && city[0] ? " " : "", city);
+    if (cc[0] && o < n) o += snprintf(buf + o, n - o, "%s%s", o ? ", " : "", cc);
+    return o ? buf : NULL;
+}
+
 int geocode(const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen)
 {
+    return geocode_at(cfg.geocode_url, query, near_lat, near_lon, out, max, err, errlen);
+}
+
+int geocode_at(const char *tmpl, const char *query, double near_lat, double near_lon, place_t *out, int max, char *err, int errlen)
+{
+    char composed[200];
     char url[900];
     http_resp_t r;
     jarena *arena;
     jv *root, *list;
     int n = 0;
     err[0] = 0;
-    expand(url, sizeof url, cfg.geocode_url, query, near_lat, near_lon);
+    expand(url, sizeof url, tmpl, query, near_lat, near_lon);
     if (http_get(url, &r) != 0) { snprintf(err, errlen, "No data connection"); return -1; }
     if (r.status != 200) { snprintf(err, errlen, "Search service answered %d", r.status); free(r.body); return -1; }
     root = json_parse(r.body, &arena);
@@ -42,6 +67,7 @@ int geocode(const char *query, double near_lat, double near_lon, place_t *out, i
             p->lon = j_num(j_idx(co, 0), 0); p->lat = j_num(j_idx(co, 1), 0);
             name = j_str(j_get(props, "full_address"), NULL);
             if (!name) name = j_str(j_get(e, "place_name"), NULL);
+            if (!name) name = photon_name(props, composed, sizeof composed);
             if (!name) name = j_str(j_get(props, "name"), NULL);
         } else {                                        /* Nominatim */
             if (!j_get(e, "lat") || !j_get(e, "lon")) continue;

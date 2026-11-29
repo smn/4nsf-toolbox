@@ -67,6 +67,11 @@ static void dump(rd_t *r, char *out, int n, int depth)
         }
         out[o++] = '"'; out[o] = 0;
         r->p += (len + 3) & ~3u;
+    } else if (type == 7) {
+        double dv;
+        if (r->end - r->p < 8) return;
+        memcpy(&dv, r->p, 8); r->p += 8;
+        snprintf(out + o, n - o, "%.6f", dv);
     } else {
         /* unknown type: its size is unknown too, so show what is left and stop */
         o += snprintf(out + o, n - o, "<type %u:", type);
@@ -100,6 +105,26 @@ static void datagram(const unsigned char *d, int len)
     if (len < 20) return;
     if (!u32(&r, &type) || type != 4 || !u32(&r, &count)) return;
     if (field(&r, &id, tmp, sizeof tmp) != 8) return;
+    if (id == 11012 || id == 11011) {
+        /* Navigon, once a second, seen on a device:
+         *   [11012, [Double(longitude), Double(latitude), Bin(country, UTF-16)]]
+         *   [11011, [Int(speed, km/h), Int, Int, Int, Bin(country)]]
+         * type 7 is an 8-byte double */
+        rd_t q = r;
+        unsigned t7;
+        log_unknown(id, d, len);
+        if (!u32(&q, &type) || type != 4 || !u32(&q, &count)) return;
+        if (id == 11011) { if (field(&q, &iv, tmp, sizeof tmp) == 8) gps_feed_speed(iv); return; }
+        {
+            double lon, lat;
+            if (!u32(&q, &t7) || t7 != 7 || q.end - q.p < 8) return;
+            memcpy(&lon, q.p, 8); q.p += 8;
+            if (!u32(&q, &t7) || t7 != 7 || q.end - q.p < 8) return;
+            memcpy(&lat, q.p, 8);
+            gps_feed_position(lat, lon);
+        }
+        return;
+    }
     if (id != 12) { log_unknown(id, d, len); return; }
     if (!u32(&r, &type) || type != 4 || !u32(&r, &count)) return;
     if (field(&r, &action, tmp, sizeof tmp) != 8) return;
