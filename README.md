@@ -50,7 +50,7 @@ python3 Emulator/tools/nmea.py --lat 52.52286 --lon 13.41449 &      # the car st
 curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"            # set a destination from a script
 ```
 
-It runs on a real unit in a car. The unit's data link turned out to carry only about 1.35 KB/s, which is why the map is offline; [the README](Devkit/navclient/README.md#on-the-device) lists what was measured there and what is still untested.
+It runs on a real unit in a car. The unit's data link turned out to carry only about 1.35 KB/s, for a reason not yet found, which is why the map is offline; [the README](Devkit/navclient/README.md#on-the-device) lists what was measured there and what is still untested.
 
 ## Hardware notes
 

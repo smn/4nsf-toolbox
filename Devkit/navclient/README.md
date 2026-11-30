@@ -214,12 +214,25 @@ What a real unit showed (a 2015 VW up! with an iPhone hotspot):
   the client reads that port when it is configured and falls back to the
   broadcasts. On the unit the first fix from `COM4:` arrives within a second
   of starting.
-- **The data link is very slow.** Internet from the phone arrives at about
-  1.35 KB/s and drops for seconds at a time. The cause is not known. A
-  window setting of the network adapter, which the unit's software sets to
-  300, is not it: `link_window_test=1` in the ini measured the same 30 KB
-  download at 1.4 KB/s as found and with 300, 1.1 with 1200 and 1.3 with
-  4800. Everything else follows from this number.
+- **The data link is very slow, and it is not clear why.** Internet from
+  the phone arrives at 0.7 to 1.4 KB/s and drops for seconds to minutes at
+  a time. Everything else follows from this number. What is and is not
+  known:
+  - Measured with one unit and one phone only. Whether another phone, or
+    another way of sharing its connection, is faster has not been tried.
+  - Where the limit sits is unknown: the unit's Bluetooth stack, the serial
+    line to its Bluetooth chip, the radio link, or the phone.
+  - A window setting of the network adapter, which the unit's software
+    sets to 300, was a lead. `link_window_test=1` in the ini measured the
+    same 30 KB download at 1.4 KB/s as found and with 300, 1.1 with 1200
+    and 1.3 with 4800: no difference beyond the noise. The driver accepts
+    the command, but whether it applies the value cannot be read back, so
+    this rules the setting out less firmly than the numbers suggest.
+  - 19200 and 65535 were tried once, on a run where the link was poor from
+    the start. No download completed, so they are unmeasured, not ruled out.
+  - The speed of the serial line to the Bluetooth chip is disputed: read
+    as 115200 baud here, reported as 921600 by 4nsf-devkit. Neither
+    matches the measured rate, which is a tenth of the lower figure.
 - **TLS.** A fresh handshake takes 4 to 8 seconds, most of it the download
   of the certificates. Resumed sessions (TLS 1.3 tickets) take under a
   second, so the client keeps connections open and resumes where it can.
