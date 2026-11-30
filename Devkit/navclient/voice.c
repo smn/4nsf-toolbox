@@ -135,6 +135,7 @@ static void play(const utter_t *u)
 
 static DWORD WINAPI speaker(LPVOID arg)
 {
+    int claimed = 0;
     (void) arg;
     for (;;) {
         utter_t u;
@@ -146,8 +147,14 @@ static DWORD WINAPI speaker(LPVOID arg)
             have = 1;
         }
         LeaveCriticalSection(&g_lock);
-        if (have) play(&u);
-        else WaitForSingleObject(g_wake, INFINITE);
+        if (have) {
+            /* announce the sound and give the radio a moment to switch */
+            if (!claimed && cfg.audio_claim > 0) { appcom_sound(0); claimed = 1; Sleep(300); }
+            play(&u);
+        } else if (claimed) {
+            /* give the channel back after a second of silence */
+            if (WaitForSingleObject(g_wake, 1000) == WAIT_TIMEOUT) { appcom_sound(1); claimed = 0; }
+        } else WaitForSingleObject(g_wake, INFINITE);
     }
     return 0;
 }

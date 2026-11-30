@@ -108,13 +108,19 @@ static void datagram(const unsigned char *d, int len)
     if (id == 11012 || id == 11011) {
         /* Navigon, once a second, seen on a device:
          *   [11012, [Double(longitude), Double(latitude), Bin(country, UTF-16)]]
-         *   [11011, [Int(speed, km/h), Int, Int, Int, Bin(country)]]
+         *   [11011, [Int(speed, km/h), Int(speed limit, -1 unknown), Int, Int, Bin(country)]]
          * type 7 is an 8-byte double */
         rd_t q = r;
         unsigned t7;
         log_unknown(id, d, len);
         if (!u32(&q, &type) || type != 4 || !u32(&q, &count)) return;
-        if (id == 11011) { if (field(&q, &iv, tmp, sizeof tmp) == 8) gps_feed_speed(iv); return; }
+        if (id == 11011) {
+            int limit = 0;
+            if (field(&q, &iv, tmp, sizeof tmp) != 8) return;
+            if (field(&q, &limit, tmp, sizeof tmp) != 8) limit = 0;
+            gps_feed_speed(iv, limit);
+            return;
+        }
         {
             double lon, lat;
             if (!u32(&q, &t7) || t7 != 7 || q.end - q.p < 8) return;
@@ -161,6 +167,32 @@ static DWORD WINAPI listener(LPVOID arg)
         int n = recvfrom(s, (char *) buf, sizeof buf, 0, NULL, NULL);
         if (n > 0) datagram(buf, n);
         else Sleep(200);
+    }
+}
+
+/* Docked, the unit is heard through the car radio, and the radio plays it only
+ * when the VW menu asks for that. The menu does so for whoever announces a
+ * sound with message 29 to the group Volume:
+ *   [29, [priority, sound type, released, -1, -1]]
+ * Sound type 2 is navigation advice: the radio lowers its own source while it
+ * lasts. The receivers keep one entry per priority (lower wins); Navigon uses
+ * 4, the media player 5, a phone call 1. The members of the group are
+ * Navigon, the phone app, the menu, the media player and the picture viewer. */
+void appcom_sound(int released)
+{
+    static const unsigned short group[] = { 27011, 27015, 27017, 27018, 27019 };
+    static SOCKET s = INVALID_SOCKET;
+    unsigned v[] = { 0, (unsigned) cfg.appcom_port, 4, 2, 8, 29, 4, 5,
+                     8, (unsigned) cfg.audio_claim, 8, 2, 8, (unsigned) released, 8, 0xFFFFFFFFu, 8, 0xFFFFFFFFu };
+    struct sockaddr_in to;
+    if (cfg.audio_claim <= 0) return;
+    if (s == INVALID_SOCKET) s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return;
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET; to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    for (int i = 0; i < 5; i++) {
+        to.sin_port = htons(group[i]);
+        sendto(s, (const char *) v, sizeof v, 0, (struct sockaddr *) &to, sizeof to);
     }
 }
 

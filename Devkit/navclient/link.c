@@ -83,6 +83,8 @@ static void dump_tree(const WCHAR *path, int depth)
     RegCloseKey(k);
 }
 
+DWORD WINAPI GetIdleTime(void);         /* coredll; missing from the headers of this toolchain */
+
 /* battery and charger, when they change and once a minute */
 static void battery(int force)
 {
@@ -93,6 +95,12 @@ static void battery(int force)
     if (!GetSystemPowerStatusEx2(&ps, sizeof ps, TRUE)) { if (force) nlog("power: no status"); return; }
     snprintf(now, sizeof now, "external power %u, battery flag 0x%02x, %u%%", ps.ACLineStatus, ps.BatteryFlag, ps.BatteryLifePercent);
     if (force || strcmp(now, last)) {
+        /* how busy the whole unit was since the last line: to tell a starved processor from a starved link */
+        static DWORD idle0, tick0;
+        DWORD idle = GetIdleTime(), tick = GetTickCount();
+        if (tick0 && idle != 0xFFFFFFFFu && tick - tick0 >= 1000)
+            nlog("cpu: %lu%% busy over the last %lu s", 100 - (idle - idle0) * 100 / (tick - tick0), (tick - tick0) / 1000);
+        idle0 = idle; tick0 = tick;
         nlog("power: %s, %lu mV, %ld mA, %ld C", now, ps.BatteryVoltage, (long) ps.BatteryCurrent, (long) ps.BatteryTemperature / 10);
         strcpy(last, now);
     }
@@ -225,7 +233,77 @@ static DWORD WINAPI watcher(LPVOID arg)
     return 0;
 }
 
+/* ---- the adapter's window setting ---------------------------------------------
+ * The phone's internet arrives on the adapter of the driver behind SMS1:. The
+ * unit's own software has a call (SetTCPWindowSize in WolfSpecial.dll) that
+ * sends that driver control code 0x80132000 with the 16-bit value 300. What
+ * the value means is not documented; if it is a number of bytes per round
+ * trip it would explain the 1.35 KB/s the link gives. link_window sets
+ * another value at start, link_window_test=1 measures a download with several
+ * values and keeps the fastest. */
+static int window_set(int value)
+{
+    HANDLE h = CreateFileW(L"SMS1:", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    unsigned short v = (unsigned short) value;
+    DWORD got = 0, err;
+    BOOL ok;
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(L"SMS1:", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { nlog("window: cannot open SMS1: (error %lu)", GetLastError()); return 0; }
+    ok = DeviceIoControl(h, 0x80132000, &v, sizeof v, NULL, 0, &got, NULL);
+    err = GetLastError();
+    CloseHandle(h);
+    nlog("window: set to %d: %s (error %lu)", value, ok ? "accepted" : "refused", ok ? 0 : err);
+    return ok;
+}
+
+/* one download of the test address; bytes per second on the wire, 0 on failure */
+static int window_measure(const char *label)
+{
+    http_resp_t r;
+    DWORD t0 = GetTickCount(), ms;
+    int wire, rate;
+    memset(&r, 0, sizeof r);
+    if (http_get(cfg.traffic_url, &r) != 0 || r.status != 200) {
+        nlog("window: %s: download failed (status %d)", label, r.status);
+        free(r.body);
+        return 0;
+    }
+    ms = GetTickCount() - t0;
+    wire = r.packed ? r.packed : r.len;
+    rate = ms ? (int) ((double) wire * 1000 / ms) : 0;
+    nlog("window: %s: %d bytes in %lu ms, %d bytes/s", label, wire, ms, rate);
+    free(r.body);
+    return rate;
+}
+
+static DWORD WINAPI window_test(LPVOID arg)
+{
+    static const int values[] = { 300, 1200, 4800, 19200, 65535 };
+    int best = 0, best_rate, base;
+    char label[32];
+    (void) arg;
+    /* wait for the link: up to two minutes for a first good answer */
+    for (int i = 0; i < 120 && !net_last_ok; i++) Sleep(1000);
+    if (!cfg.traffic_url[0]) { nlog("window: no traffic_url to measure with"); return 0; }
+    window_measure("warm-up, with the handshake");
+    base = window_measure("as found");
+    best_rate = base;
+    for (int i = 0; i < 5; i++) {
+        int rate;
+        if (!window_set(values[i])) break;
+        Sleep(500);
+        snprintf(label, sizeof label, "value %d", values[i]);
+        rate = window_measure(label);
+        if (rate > best_rate) { best_rate = rate; best = values[i]; }
+    }
+    if (best) { window_set(best); nlog("window: fastest was %d with %d bytes/s (as found: %d)", best, best_rate, base); }
+    else { window_set(300); nlog("window: nothing was faster than as found (%d bytes/s), back to 300", base); }
+    return 0;
+}
+
 void link_init(void)
 {
     CloseHandle(CreateThread(NULL, 0, watcher, NULL, 0, NULL));
+    if (cfg.link_window_test) CloseHandle(CreateThread(NULL, 0, window_test, NULL, 0, NULL));
+    else if (cfg.link_window > 0) window_set(cfg.link_window);
 }

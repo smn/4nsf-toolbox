@@ -31,6 +31,9 @@ typedef struct {
     double home_lat, home_lon;
     int zoom, min_zoom, max_zoom;
     int heading_up, voice, night, precision, mem_tiles, voice_dump, net_debug, net_timeout;
+    int audio_claim;            /* priority for announcing our voice to the car radio (AppCom 29); 0: do not */
+    int link_window;            /* value for the network adapter's window setting; 0: leave it alone */
+    int link_window_test;       /* 1: measure the download speed with several window values at start */
     char cafile[MAX_PATH];
 } config_t;
 extern config_t cfg;
@@ -71,11 +74,12 @@ typedef struct {
     int sats, fixes;            /* sats -1: the position comes from Navigon */
     int year, month, day, hour, minute;     /* UTC from the receiver, year 0 = not known yet */
     DWORD tick;                 /* when the last sentence arrived */
+    int limit;                  /* speed limit of the road in km/h as Navigon knows it, 0 = unknown */
 } gps_t;
 void gps_init(HWND notify);
 void gps_get(gps_t *out);
 void gps_feed_position(double lat, double lon);     /* from Navigon over AppCom */
-void gps_feed_speed(int kmh);
+void gps_feed_speed(int kmh, int limit);
 
 /* ---- traffic.c -------------------------------------------------------------- */
 typedef struct {
@@ -83,7 +87,8 @@ typedef struct {
     char road[12], what[48], where[120];
     double lat, lon;
     int delay_min, length_m;
-    float progress;             /* metres along the route, once matched to one */
+    float progress;             /* metres along the route to the head of the queue, once matched to a route */
+    float from;                 /* metres along the route to its tail */
 } jam_t;
 extern volatile LONG traffic_active;
 void traffic_init(HWND notify);
@@ -113,6 +118,7 @@ int geocode(const char *query, double near_lat, double near_lon, place_t *out, i
 typedef struct { int have_ll; double lat, lon; char query[240]; char name[96]; } dest_t;
 void httpd_init(HWND notify);
 void appcom_init(HWND notify);
+void appcom_sound(int released);        /* tell the VW menu our voice starts (0) or has ended (1) */
 void app_status_json(char *out, int len);               /* main.c */
 void app_steps_text(char *out, int len);
 

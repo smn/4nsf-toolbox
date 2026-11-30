@@ -17,7 +17,7 @@ Emulator/build-navigon.sh           # one-time: download the VW package, build t
 Emulator/run-emulator.sh --navigon  # the full VW environment
 ```
 
-The [Devkit](Devkit/README.md) folder adds a Windows CE cross-compiler (CeGCC, Docker image or native), C and C++ samples, and a deploy agent so your own programs reach the emulator or a device with one command. It also builds mbedTLS for the platform, with an `https_get` sample that fetches modern-TLS sites with certificate verification (the device's own TLS stops at 1.0), and a serial tunnel that gives the emulator internet access. [Devkit/navclient](Devkit/navclient/README.md) is an online turn-by-turn navigation app built with it: map tiles, routing and search straight from web services over the phone's data link, guidance and voice on the device, destinations sent from the phone's browser. [docs/appcom.md](docs/appcom.md) describes the UDP protocol the VW apps use among themselves, including the message that tells Navigon to navigate to an address.
+The [Devkit](Devkit/README.md) folder adds a Windows CE cross-compiler (CeGCC, Docker image or native), C and C++ samples, and a deploy agent so your own programs reach the emulator or a device with one command. It also builds mbedTLS for the platform, with an `https_get` sample that fetches modern-TLS sites with certificate verification (the device's own TLS stops at 1.0), and a serial tunnel that gives the emulator internet access. [Devkit/navclient](Devkit/navclient/README.md) is an online turn-by-turn navigation app built with it: routing, search and traffic straight from web services over the phone's data link, an offline vector map, guidance and voice on the device. [docs/appcom.md](docs/appcom.md) describes the UDP protocol the VW apps use among themselves, including the message that tells Navigon to navigate to an address.
 
 Everything runs on a stock `qemu-system-arm`; one optional convenience, restoring VM snapshots for a few-seconds restart, needs a one-line QEMU patch that the Emulator folder carries with a build script ([details](Emulator/README.md#vm-snapshots)).
 
@@ -25,7 +25,7 @@ The folder also documents what was needed to get there (hidden-flash pairing, lo
 
 ## Online navigation
 
-[Devkit/navclient](Devkit/navclient/README.md) is a new navigation app for the device: map tiles, routes and address search come straight from web services over the phone's data link, and the guidance and the voice run on the device. There is no server in between and nothing to install on the phone; a destination is sent from the phone's browser or an iOS Shortcut. These pictures are from a drive across Berlin in the emulator, Alexanderplatz to the Olympiastadion (14 km, 27 steps):
+[Devkit/navclient](Devkit/navclient/README.md) is a new navigation app for the device: routes, address search and traffic warnings come straight from web services over the phone's data link, the map is drawn from one offline file built from OpenStreetMap, and the guidance and the voice run on the device. There is no server in between and nothing to install on the phone; a destination is typed on the screen with suggestions, or picked from recent places and favourites. These pictures are from a drive across Berlin in the emulator, Alexanderplatz to the Olympiastadion (14 km, 27 steps):
 
 <p>
 <img src="Emulator/screenshot-nav-berlin-start.png" width="49%" alt="Guidance starts on Alexanderstraße: a U-turn with its lanes">
@@ -47,10 +47,10 @@ The folder also documents what was needed to get there (hidden-flash pairing, lo
 ```sh
 Emulator/start-vw.sh --nav                                          # boot, tunnel, client
 python3 Emulator/tools/nmea.py --lat 52.52286 --lon 13.41449 &      # the car stands on Alexanderstraße
-curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"            # what the phone would send
+curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"            # set a destination from a script
 ```
 
-It has been developed and verified in the emulator and has not run on a physical unit yet; [the README](Devkit/navclient/README.md#on-the-device) lists what is open there.
+It runs on a real unit in a car. The unit's data link turned out to carry only about 1.35 KB/s, which is why the map is offline; [the README](Devkit/navclient/README.md#on-the-device) lists what was measured there and what is still untested.
 
 ## Hardware notes
 

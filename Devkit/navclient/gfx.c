@@ -269,6 +269,28 @@ void gfx_glyph(float cx, float cy, float s, int type, int mod, int angle, uint16
     }
 }
 
+/* The arrows of one lane (dirs: bits 1 << D_xxx) on one shared stem, the
+ * whole centred on cx and drawn smaller if it would be wider than maxw. */
+void gfx_lane(float cx, float cy, float s, float maxw, unsigned dirs, uint16_t col)
+{
+    /* how far each arrow reaches sideways from the middle of the stem, in parts of s */
+    static const float reach[9] = { 0, 0, 0.39f, 0.63f, 0.42f, 0.21f, 0.42f, 0.63f, 0.39f };
+    float l = 0.07f, r = 0.07f, xs;
+    dirs &= 0x1FE;
+    if (dirs == 1 << D_UTURN) { gfx_glyph(cx + s * 0.07f, cy, s, M_TURN, D_UTURN, 0, col); return; }
+    dirs &= ~(1u << D_UTURN);
+    if (!dirs) dirs = 1 << D_STRAIGHT;
+    for (int m = D_SHARP_LEFT; m <= D_SHARP_RIGHT; m++) {
+        if (!(dirs & (1 << m))) continue;
+        if (m <= D_STRAIGHT && reach[m] > l) l = reach[m];
+        if (m >= D_STRAIGHT && reach[m] > r) r = reach[m];
+    }
+    if ((l + r) * s > maxw) s = maxw / (l + r);
+    xs = cx + (l - r) * s / 2;
+    for (int m = D_SHARP_LEFT; m <= D_SHARP_RIGHT; m++)
+        if (dirs & (1 << m)) bent_arrow(xs, cy, s, mod_deg(m), 0, 1, col, 32);
+}
+
 void gfx_puck(float cx, float cy, float heading, uint16_t chevron)
 {
     static const float shape[4][2] = { { 0, -8.5f }, { 6.8f, 6.2f }, { 0, 2.6f }, { -6.8f, 6.2f } };

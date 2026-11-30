@@ -121,7 +121,9 @@ void traffic_refresh(void)
  * An obstruction counts when its coordinate is within 12 m of the route
  * line. The feed puts the coordinate on the carriageway concerned: measured
  * against routes driven past four obstructions, it lay 0 to 1 m from the
- * route in the right direction and 18 to 150 m from the one coming back. */
+ * route in the right direction and 18 to 150 m from the one coming back.
+ * The coordinate is taken as the head of the queue (the far end), which then
+ * reaches back along the route by the reported length. */
 int traffic_on_route(const route_t *r, jam_t *out, int max)
 {
     int n = 0;
@@ -136,6 +138,8 @@ int traffic_on_route(const route_t *r, jam_t *out, int max)
         route_snap(r, j.lat, j.lon, &s);
         if (s.seg < 0 || s.lateral > 12.0f) continue;
         j.progress = s.progress;
+        j.from = s.progress - (j.length_m > 0 ? j.length_m : 0);
+        if (j.from < 0) j.from = 0;
         for (k = n; k > 0 && out[k - 1].progress > j.progress; k--)
             if (k < max) out[k] = out[k - 1];
         if (k < max) out[k] = j;

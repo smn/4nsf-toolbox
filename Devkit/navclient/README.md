@@ -1,20 +1,23 @@
 # navclient: online turn-by-turn navigation without a server
 
-A navigation app for the 4NSF that gets everything it needs straight from
-web services over the phone's data link: map tiles, routes and address
-search. Map matching, the announcement logic and the voice run on the
+A navigation app for the 4NSF. Routes, address search and traffic come
+straight from web services over the phone's data link. The map is drawn
+from one offline file on the unit, or from raster tiles where that file
+has no data. Map matching, the announcement logic and the voice run on the
 device. There is no server of your own in between and nothing to install on
 the phone.
 
-Status: version 0.2, developed and verified in the emulator. It has not run
-on a physical unit yet; see "On the device" for what is open there.
+Status: version 0.2. It runs on a real unit in a car: position, search,
+routes, guidance with recalculation, voice and the offline map have all
+been used on drives. The mute button, saved places and traffic warnings are
+built but have not been tested on the unit yet. See "On the device" for
+what was measured there.
 
 ## A drive across Berlin
 
-Alexanderplatz to the Olympiastadion, sent to the client as
-`/nav?q=Olympiastadion+Berlin` and driven with the GPS simulator: 14 km and
-27 steps along Unter den Linden, around the Großer Stern and
-Ernst-Reuter-Platz and out over the Kaiserdamm.
+Alexanderplatz to the Olympiastadion, driven in the emulator with the GPS
+simulator and raster tiles: 14 km and 27 steps along Unter den Linden,
+around the Großer Stern and Ernst-Reuter-Platz and out over the Kaiserdamm.
 
 <p>
 <img src="../../Emulator/screenshot-nav-berlin-start.png" width="49%" alt="Guidance starts on Alexanderstraße: a U-turn with its lanes">
@@ -35,89 +38,114 @@ Ernst-Reuter-Platz and out over the Kaiserdamm.
 
 ## What it does
 
-- **Map**: raster tiles (256 or 512 px, PNG or JPEG) from any `{z}/{x}/{y}`
-  tile service, decoded with stb_image, cached on flash per source, drawn
-  north-up or rotated heading-up, optionally at double size, pan by
-  dragging, round zoom buttons. Day and night colours switch with the sun
-  at the car's position (from the GPS time), using a dark tile style if the
-  service has one and recolouring the day tiles if not.
+- **Offline map**: one file per country with roads, water, woods, built-up
+  areas, railways and place names, built on a PC from an OpenStreetMap
+  extract (`mkvmap.py`) and drawn on the unit by `vmap.c`. No map data is
+  downloaded where the file has coverage. This is the map to use on the
+  unit: its data link is far too slow for raster tiles.
+- **Raster tiles**: outside the offline file, or without one, the map comes
+  from any `{z}/{x}/{y}` tile service (256 or 512 px, PNG or JPEG), cached
+  on flash. Practical in the emulator, not over the unit's data link.
 - **Look**: floating dark cards in the manner of the phone navigation
   apps: a manoeuvre card with pictogram, distance, road shield and name,
   lanes inside it and a "then" card below; an arrival card with time,
-  minutes and distance; a speed bubble; the current road in a pill. Route
-  line, markers and pictograms are drawn anti-aliased by `gfx.c`; the
-  roundabout pictogram shows the real exit direction and number.
+  minutes and distance; a speed bubble; the current road in a pill. North-up
+  or heading-up, day and night colours by the sun at the car's position.
+- **Search**: an on-screen keyboard with suggestions while you type, from
+  Photon. It forgives typing mistakes and takes street, number and town in
+  any order.
+- **Saved places**: destinations are remembered automatically (20 recent
+  ones) and can be starred as favourites (30). They are kept in `saved.txt`
+  next to the program.
 - **Routing**: any service that answers in the OSRM / Mapbox Directions v5
-  format (the public OSRM demo server, Mapbox, a Valhalla or OSRM of your
-  own). The route is requested from the GPS position, with the driving
-  direction as a hint so a reroute does not start with a U-turn.
+  format. The route is requested from the current position, with the
+  driving direction as a hint so a reroute does not start with a U-turn.
 - **Guidance**: position matched to the route once a second; next-turn
-  panel with pictogram, distance and road or signpost text; a second
-  pictogram when the following turn comes within 150 m; lane bar from the
-  route's lane data; arrival time, remaining distance and duration; zoom
-  that follows speed and distance to the turn; off-route detection (50 m
-  for four fixes) with automatic recalculation; arrival.
+  card with distance and road or signpost text; lanes from the route's lane
+  data; arrival time; zoom that follows speed and distance to the turn;
+  off-route detection (50 m for four fixes) with automatic recalculation.
 - **Voice**: "In 400 metres take the exit", "Now turn left then turn
-  right", "Follow the road for 20 kilometres". Announcements are joined
-  from 48 short clips rendered once on the build machine (`mkvoice.sh`):
-  with espeak-ng out of the box, or with a Piper neural voice, which sounds
-  natural and costs the device nothing. Street names are shown, not spoken.
-- **Destinations**: an on-screen keyboard with address search; a tap on
-  the map; the phone's browser or an iOS Shortcut over HTTP; AppCom
-  message 12 from the VW phone application (docs/appcom.md).
+  right". Announcements are joined from 48 short clips rendered once on the
+  build machine (`mkvoice.sh`), with espeak-ng or a Piper neural voice.
+  Street names are shown, not spoken. A loudspeaker button on the map mutes
+  the voice.
+- **Traffic warnings**: jams, incidents and closures from the
+  Rijkswaterstaat feed (national roads of the Netherlands) that lie on the
+  route. A queue colours its stretch of the route orange (red when
+  stationary) with the delay beside its tail; incidents and closures are
+  dots. A pill at the top counts down to the tail of the next queue, then
+  shows how much of it is left; a tap shows the details. The feed gives one
+  coordinate and a length per queue: the coordinate is taken as the head.
+  The route itself is not changed.
+- **Position**: from an NMEA receiver on a serial port, or, on the unit,
+  from the position Navigon broadcasts to add-on apps once a second.
 - **Route overview** and **instruction list** from the menu.
 
-## Sending a destination from a phone
+## Setting a destination
 
-The client listens on port 8080 of every network interface of the device:
+On the unit a destination is typed on the screen, picked from the saved
+places, or set with a tap on the map.
+
+The client also has a small HTTP interface on port 8080. It is what the
+emulator workflow and scripts use. Reaching it from a phone over the
+unit's Bluetooth link has not been tested, so do not count on it in the
+car.
 
 | | |
 |---|---|
-| `GET /` | a page with one text box; open it in the phone's browser and bookmark it |
 | `GET /nav?q=Olympiastadion+Berlin` | navigate to an address or place |
 | `GET /nav?lat=52.5146&lon=13.2398&name=Stadium` | navigate to coordinates |
 | `GET /stop` | end guidance |
 | `GET /status` | JSON: position, speed, destination, next manoeuvre, remaining distance |
 | `GET /steps` | the instructions of the current route as text |
 
-An iOS Shortcut needs one action, "Get Contents of URL", on
-`http://<device address>:8080/nav?q=<Shortcut Input>`, and can be put on the
-share sheet of the Maps apps.
+AppCom message 12 (docs/appcom.md) is accepted as well; receiving it from
+the VW phone application on a real unit is untested.
 
-## Map, routing and search services
+## Building an offline map
 
-`navclient.ini` holds the URL templates. It ships with ready-made blocks;
-uncomment one.
+```sh
+brew install osmium-tool                 # or your system's package
+python3 -m venv venv && venv/bin/pip install shapely numpy
+venv/bin/python navclient/mkvmap.py netherlands-latest.osm.pbf nl.vmap
+```
 
-| Tiles | Key | Notes |
+The extract comes from a provider such as Geofabrik. The Netherlands takes
+about three minutes and gives a 47 MB file with 10,700 place names. Copy it
+next to the program and name it in `navclient.ini`:
+
+```
+map_file=\My Flash Disk\Apps\NavClient\nl.vmap
+attribution=© OpenStreetMap contributors
+```
+
+`test/vmap_test.c` draws the same file on the PC with the unit's drawing
+code, for working on the map style without a device.
+
+Not in the offline map yet: street names, a filled sea, road numbers.
+
+## Services
+
+`navclient.ini` holds the URL templates and documents every setting.
+
+| Purpose | Default | Notes |
 |---|---|---|
-| Humanitarian OpenStreetMap style | no | the default: muted colours, worldwide |
-| Standard OpenStreetMap style | no | more detail, more clutter |
-| PDOK BRT Achtergrondkaart | no | the Dutch national base map: clean, almost label-free, so nothing ends up upside down in the rotated view. Netherlands only |
-| Mapbox navigation day and night | yes | sharp 512 px tiles, a real night style |
-| MapTiler streets and streets dark | yes | |
-| TomTom basic main and night | yes | |
+| Routes | public OSRM demo server | no traffic, no guarantee |
+| Search and suggestions | Photon (komoot's public server) | Nominatim also works for search, without suggestions |
+| Traffic | Rijkswaterstaat feed | Netherlands only; empty `traffic_url` switches it off |
+| Raster tiles | Humanitarian OpenStreetMap style | used only outside the offline map |
 
-`tile_scale=2` draws the map twice as large (bigger roads and labels for
-this small screen): with a 512 px source it stays sharp, with a 256 px
-source the tiles of the zoom level below are enlarged smoothly.
-`attribution` is the credit line shown on the map; the services require it.
+The keyless services are run for light, personal use: their usage policies
+ask for an identifying `user_agent` and no bulk downloads. The ini also
+shows blocks for services with a key. Check a provider's terms before
+using it in a car: TomTom, HERE, Mapbox and Google exclude in-car
+turn-by-turn navigation in their standard terms.
 
-The keyless services are run for light, personal use: their usage
-policies ask for an identifying `user_agent` (set one) and no bulk
-downloads. CARTO's basemaps, the usual suggestion for this, now need a key
-as well. Routing and search default to the public OSRM demo server (no
-traffic data, no guarantee) and Nominatim; the ini shows the Mapbox
-equivalents. A key lives in that file on the device, so restrict it in the
-provider's console, and check the provider's terms for in-car turn-by-turn
-use; Google's do not allow it.
+Only the OSRM / Mapbox route format is parsed.
 
-Only the OSRM / Mapbox route format is parsed. TomTom and HERE routing use
-other formats and would need a parser of their own in `route.c`.
-
-Other look-and-feel settings: `night` (auto, 0, 1), `heading_up`,
-`show_speed`, and `font_face` with an optional `font_file` to load first;
-the VW typeface that is already on the device works
+Other settings: `night` (auto, 0, 1), `heading_up`, `show_speed`,
+`tile_scale`, and `font_face` with an optional `font_file`; the VW typeface
+that is already on the device works
 (`font_file=\My Flash Disk\NAVIGON\NeoTechVWMedium.ttf`,
 `font_face=Neo Tech VWNG`).
 
@@ -125,11 +153,11 @@ the VW typeface that is already on the device works
 
 ```sh
 cd Devkit
-CEGCC=/opt/cegcc-arm make navclient      # fetches mbedTLS and stb_image, builds bin/NavClient/
-make navclient-test                      # host test of the guidance core on a real 227 km route
+make navclient           # with Docker, or CEGCC=/opt/cegcc-arm for a native toolchain
+make navclient-test      # host test of the guidance core on a real 227 km route
 ```
 
-`bin/NavClient/` is the complete app folder: `navclient.exe` (690 KB with
+`bin/NavClient/` is the complete app folder: `navclient.exe` (730 KB with
 TLS and 118 CA roots), `navclient.ini`, `NgAppInfo.xml`, the icon and
 `voice/`. The clips are rendered once, with espeak-ng (1.2 MB) unless a
 Piper model is given (2.5 MB):
@@ -139,102 +167,112 @@ pip install piper-tts        # and a voice from huggingface.co/rhasspy/piper-voi
 PIPER_MODEL=en_GB-alba-medium.onnx make navclient-voice
 ```
 
-`make navclient-test` also writes `bin/gfx_test.ppm`, a picture of all
-pictograms and a sample card, for working on the drawing code without the
-emulator.
-
 In the emulator (after `Emulator/build-navigon.sh`, which puts the folder
 on the disk and points it at the tunnel's proxy):
 
 ```sh
-Emulator/start-vw.sh --nav                         # boot, tunnel, client; phone interface on :8080
+Emulator/start-vw.sh --nav                         # boot, tunnel, client; HTTP interface on :8080
 python3 Emulator/tools/nmea.py --lat 52.52286 --lon 13.41449 &       # the car stands on Alexanderstraße
-curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"             # what the phone would send
+curl "http://127.0.0.1:8080/nav?q=Olympiastadion+Berlin"
 curl http://127.0.0.1:8080/steps
 pkill -f nmea.py; python3 Emulator/tools/nmea.py --route "52.52198,13.41364;52.51458,13.23981" --speed 50 &
 python3 Emulator/tools/vnc.py shot drive                             # look at it
 ```
 
 `nmea.py --route` asks the same OSRM server for the road route and drives
-along it, so the guidance can be watched without a car; give it other
-points to leave the route and see the recalculation.
-
-## What was verified in the emulator
-
-- Tiles over TLS 1.3 from tile.openstreetmap.org, cached on the disk and
-  read back after a restart.
-- A 35 km route in the Netherlands sent as `/nav?q=...`: geocoded, routed
-  (20 steps) and on screen 2 to 4 seconds after the request.
-- Driving that route with the GPS simulator: every turn announced, the
-  roundabout with its exit number, the lane bar at two motorway exits,
-  "You have arrived at your destination" at the end.
-- Leaving the route on purpose: detected at 67 m, new route calculated and
-  announced.
-- The composed audio fetched back from the guest (`voice_dump=1` writes
-  `voice_last.wav`): the right clips, 11 kHz, 16 bit. `waveOutOpen`
-  succeeds in the emulator, but nobody can hear it there.
-- `make navclient-test`: 53 announcements over 227 km Wolfsburg to Berlin
-  at sensible distances, arrival, and a detected deviation, with
-  AddressSanitizer on.
-- Version 0.2: the same route with the new look on the humanitarian and
-  PDOK maps, double-size tiles, night colours, the VW typeface, road
-  shields for motorways and provincial roads, lanes in the card, and the Piper clips
-  joined at 22 kHz.
-- Alexanderplatz to the Olympiastadion in Berlin (14.3 km, 27 steps): the
-  whole drive on the route, both big roundabouts with the right exit
-  numbers, lane guidance on Unter den Linden and at Steubenplatz, B 2
-  shields, arrival at the stadium.
+along it, so the guidance can be watched without a car.
 
 ## On the device
 
-Copy `bin/NavClient` into `\My Flash Disk\Apps` over USB like the other
-apps in this repository; it appears in the app drawer as "Online
-Navigation". Open questions that only a real unit can answer:
+Copy `bin/NavClient` into `Apps` on the unit's USB drive, add the offline
+map, and eject the drive properly. The app appears under "more" in the VW
+menu as "Online Navigation". On macOS, copy without extended attributes and
+remove the `._` files:
 
-- **The data link.** The client needs an IP route to the internet (the
-  Bluetooth tether Navigon dials) and name resolution. If nothing dials
-  the link while Navigon is not running, the client has to do it itself
-  (the RAS entry is in `ConConf.ini`); that is not implemented.
-- **GPS port.** `gps_port` and `gps_baud` in the ini. Navigon uses port 2
-  on the device (`UserSettings`), and only one program can have the port
-  open, so run one of the two navigation apps at a time.
-- **Audio.** Playback goes through `waveOut`. Whether the amplifier needs
-  to be switched on through the hardware layer, as Navigon does, is unknown.
-- **Speed.** A PNG tile decode, a rotated frame and a 600 KB route parse
-  are all untested on the 400 MHz ARM1176; `heading_up=0` and a smaller
-  `mem_tiles` are the knobs if it is tight.
-- **Reaching port 8080 from the phone** depends on how the tether presents
-  the device to the phone; AppCom message 12 and the on-screen keyboard do
-  not depend on it.
+```sh
+cp -RX bin/NavClient /Volumes/NAVIGON/Apps/
+dot_clean -m /Volumes/NAVIGON/Apps/NavClient
+diskutil eject /Volumes/NAVIGON
+```
 
-## Limits of version 0.2
+Set these in the `navclient.ini` on the unit:
 
-Street names are not spoken. No traffic unless the routing service
-includes it in its durations. Metric units and English prompts only (the
-voice table in `guide.c` and `mkvoice.sh` are the places to translate). No
-favourites or history. One route, no alternatives and no via points. When
-the link drops, guidance continues on the route and the tiles it has, and
-a recalculation waits for the link.
+```
+gps_port=COM4:
+gps_baud=57600
+map_file=\My Flash Disk\Apps\NavClient\nl.vmap
+```
 
-Compared with the phone apps the map still moves once per GPS fix instead
-of gliding, it is flat instead of tilted, and labels baked into raster
-tiles rotate with the map. Those are the next steps: interpolated motion,
-a perspective view, and label-free tiles with labels drawn by the client.
-Whether the processor has room for the first two has to be measured on a
-real unit.
+What a real unit showed (a 2015 VW up! with an iPhone hotspot):
+
+- **Position.** The GPS receiver is built into the unit and Navigon keeps
+  its port (`COM2:`) open, so that port cannot be shared. Navigon broadcasts
+  position and speed to add-on apps once a second (AppCom messages 11012
+  and 11011), and the client has used those on every drive so far. The unit
+  also copies the receiver's sentences to `COM4:`, as the
+  [4nsf-devkit](https://github.com/mrnfrancesco/4nsf-devkit) project found;
+  the client reads that port when it is configured and falls back to the
+  broadcasts. Reading `COM4:` is not yet tested with this client.
+- **The data link is very slow.** Internet from the phone arrives at about
+  1.35 KB/s and drops for seconds at a time. The cause is not known. One
+  lead is a window setting of the network adapter that the unit's software
+  sets to 300; `link_window_test=1` in the ini measures downloads with
+  other values. Everything else follows from this number.
+- **TLS.** A fresh handshake takes 4 to 8 seconds, most of it the download
+  of the certificates. Resumed sessions (TLS 1.3 tickets) take under a
+  second, so the client keeps connections open and resumes where it can.
+- **Routes** arrive in about 12 seconds with gzip. Search and route
+  requests go before any tile download.
+- **Raster tiles** are 8 to 90 KB each and unusable at this speed. The
+  offline map replaced them.
+- **Drawing.** A tile from the offline map takes 39 to 46 ms, a frame of
+  the guidance view 50 to 68 ms.
+- **Voice** plays through `waveOut`. So that the car radio plays it while
+  the unit is docked, the client announces each prompt to the VW menu
+  (AppCom message 29, `audio_claim` in the ini), a recipe from the
+  4nsf-devkit project. Not yet tested in the car.
+- **Speed limit.** The second number in Navigon's speed broadcast is the
+  limit of the current road; it is shown as a sign beside the speed. Not
+  yet tested on the unit.
+- **Crashes.** When an add-on app crashes, the unit's error reporter resets
+  the whole unit. Code built for ARMv6 must not use unaligned memory
+  access (`-mno-unaligned-access`); that was the one crash seen.
+- **Battery.** A worn battery makes the unit suspend within seconds off
+  external power. Keep it in its powered dock.
+
+`net_debug=1` logs every request with size and time, and the state of the
+network adapters. The last five logs are kept next to the program
+(`navclient.log`, `navclient-1.log` and so on).
+
+## Limits
+
+- Street names are not spoken, and the offline map does not show them.
+- Traffic warnings cover national roads in the Netherlands, are visual
+  only, and do not change the route.
+- Metric units and English prompts only (the voice table in `guide.c` and
+  `mkvoice.sh` are the places to translate).
+- One route, no alternatives and no via points.
+- When the link drops, guidance continues on the route it has, and a
+  recalculation waits for the link.
+- The map moves once per position fix instead of gliding, and it is flat,
+  not tilted.
 
 ## Source map
 
 | | |
 |---|---|
 | `navcore.h`, `json.c`, `route.c`, `guide.c` | portable core: JSON parser, route parsing (polyline, steps, lanes), map matching, announcement scheduling, the voice clip table |
-| `test/` | host test that drives a real route through the core |
-| `net.c` | HTTP/1.1 over winsock with TLS 1.2/1.3 (mbedTLS), keep-alive connection pool, optional CONNECT proxy |
-| `tiles.c` | tile memory cache, flash cache per source, two loader threads, double size, night style or recolouring |
-| `gps.c` | NMEA reader (RMC, GGA) |
+| `test/` | host tests: a real route through the core, and the offline map renderer |
+| `net.c` | HTTP/1.1 over winsock with TLS 1.2/1.3 (mbedTLS), session resumption, gzip, keep-alive, optional CONNECT proxy |
+| `link.c` | diagnostics of the data link: adapters, addresses, battery |
+| `vmap.h`, `vmap.c`, `mkvmap.py` | the offline vector map: drawing on the unit, and the builder for the PC |
+| `tiles.c` | tile memory cache, offline map or download per tile, flash cache, night colours |
+| `gps.c` | NMEA reader (RMC, GGA) and the position fed in from Navigon |
 | `voice.c` | clip loading, joining and `waveOut` playback |
-| `search.c` | geocoding (Nominatim and GeoJSON answers) |
-| `httpd.c`, `appcom.c` | destinations from the phone and from the VW apps |
+| `search.c` | geocoding and suggestions (Photon, Nominatim) |
+| `places.c` | recent destinations and favourites |
+| `traffic.c` | the traffic feed and matching it to the route |
+| `httpd.c`, `appcom.c` | the HTTP interface, and messages from Navigon and the VW apps |
 | `gfx.h`, `gfx.c` | anti-aliased lines, discs, polygons, rounded cards and the manoeuvre pictograms on RGB565; portable, integer inner loops |
 | `main.c` | window, cards and screens, input, routing requests |
 | `mkvoice.sh` | renders the voice clips with espeak-ng or Piper |

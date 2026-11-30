@@ -8,6 +8,7 @@
 static gps_t g_gps;
 static CRITICAL_SECTION g_lock;
 static HWND g_notify;
+static DWORD g_nmea_tick;       /* when the receiver last gave a fix itself, 0 = never */
 
 void gps_get(gps_t *out)
 {
@@ -32,6 +33,10 @@ static int checksum_ok(const char *line)
     for (; p < star; p++) c ^= (unsigned char) *p;
     return (int) strtol(star + 1, NULL, 16) == c;
 }
+
+/* the receiver itself gave a fix in the last five seconds: its data wins over
+ * what Navigon broadcasts */
+static int nmea_live(void) { return g_nmea_tick && GetTickCount() - g_nmea_tick < 5000; }
 
 static void sentence(char *line)
 {
@@ -60,12 +65,15 @@ static void sentence(char *line)
             if (sp > 1.0f && f[8][0]) g_gps.heading = (float) atof(f[8]);
             g_gps.valid = 1;
             g_gps.fixes++;
-        } else g_gps.valid = 0;
+            if (!g_nmea_tick) nlog("gps: first fix from the receiver on %ls", cfg.gps_port);
+            g_nmea_tick = GetTickCount();
+            if (!g_nmea_tick) g_nmea_tick = 1;
+        } else if (nmea_live()) g_gps.valid = 0;
         LeaveCriticalSection(&g_lock);
         PostMessageW(g_notify, WM_APP_GPS, 0, 0);
     } else if (n >= 8 && !strcmp(f[0] + 3, "GGA")) {
         EnterCriticalSection(&g_lock);
-        g_gps.sats = atoi(f[7]);
+        if (nmea_live()) g_gps.sats = atoi(f[7]);
         LeaveCriticalSection(&g_lock);
     }
 }
@@ -79,6 +87,7 @@ void gps_feed_position(double lat, double lon)
     static int have;
     SYSTEMTIME st;
     if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) return;
+    if (nmea_live()) return;
     GetSystemTime(&st);
     EnterCriticalSection(&g_lock);
     if (!have) { hlat = lat; hlon = lon; have = 1; }
@@ -99,11 +108,12 @@ void gps_feed_position(double lat, double lon)
     PostMessageW(g_notify, WM_APP_GPS, 0, 0);
 }
 
-void gps_feed_speed(int kmh)
+void gps_feed_speed(int kmh, int limit)
 {
     if (kmh < 0 || kmh > 400) return;
     EnterCriticalSection(&g_lock);
-    g_gps.speed = kmh / 3.6f;
+    g_gps.limit = limit > 0 && limit <= 150 ? limit : 0;
+    if (!nmea_live()) g_gps.speed = kmh / 3.6f;
     LeaveCriticalSection(&g_lock);
 }
 
@@ -175,6 +185,7 @@ static DWORD WINAPI reader(LPVOID arg)
             char buf[256];
             DWORD n = 0;
             if (!ReadFile(h, buf, sizeof buf, &n, NULL)) break;
+            if (!n) Sleep(30);      /* a port without timeouts must not spin */
             for (DWORD i = 0; i < n; i++) {
                 char c = buf[i];
                 if (c == '$') len = 0;

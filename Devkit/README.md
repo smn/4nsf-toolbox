@@ -15,7 +15,7 @@ Everything needed to compile, deploy and run C/C++ programs for the device
 | `lib/` | mbedTLS 3.6 for CE: `fetch-mbedtls.sh` (sources + Mozilla CA bundle, not committed), `mbedtls_config_ce.h`, the platform glue `mbedtls_ce.c`, `pem2c.py` |
 | `samples/https_get/` | `https_get.exe`: fetches a URL over TLS 1.2 or 1.3 with certificate verification, through winsock or an HTTP CONNECT proxy |
 | `tunnel/` + `tunnel.py` | TCP over the emulator's third UART: `sertun.exe` is a CONNECT proxy on `127.0.0.1:8443` in the guest, `tunnel.py` opens the real connections on the host and can forward host ports into the guest |
-| `navclient/` | [Online turn-by-turn navigation](navclient/README.md) without a server: raster map, routing, guidance, voice, destinations from the phone |
+| `navclient/` | [Online turn-by-turn navigation](navclient/README.md) without a server: offline vector map, routing, search, guidance, voice, traffic warnings |
 | `tools/` | AppCom probes: `acspy.exe` (UDP proxy with hex dump), `acsend.exe` (send one AppCom message), `acdecode.py` (decode a capture), `pskill.exe` (kill a process by window class) |
 
 ## Toolchain
@@ -187,17 +187,18 @@ clock matters: certificate validity is checked against `time()`, and the
 device sets its clock from GPS.
 
 On the device the same binary talks to the real network: the Bluetooth
-tether to the phone (the DUN/PPP link `ConConf.ini` dials) gives the
-Navigon an IP address, and `https_get.exe https://...` with no `--proxy`
-goes straight out through winsock.
+tether to the phone shows up as a network adapter (`GRM_Miniport1`, with
+an address from the phone's hotspot), and `https_get.exe https://...` with
+no `--proxy` goes straight out through winsock. Measured on a real unit,
+that link carries only about 1.35 KB/s.
 
 ## Navigation client
 
 `make navclient` builds `bin/NavClient/`, an app folder for the device's
-`Apps` directory: a map from raster tiles, routes from an OSRM or Mapbox
-compatible service, turn-by-turn guidance with lanes, road shields and
-voice in the style of the phone navigation apps, and destinations typed on
-the screen or sent from a phone's browser. It talks
+`Apps` directory: an offline vector map built from OpenStreetMap, routes
+from an OSRM or Mapbox compatible service, turn-by-turn guidance with
+lanes, road shields and voice in the style of the phone navigation apps,
+and destinations typed on the screen with suggestions. It talks
 to the services directly over TLS, with no server of your own. Everything
 about it, including what has and has not been verified, is in
 [navclient/README.md](navclient/README.md).

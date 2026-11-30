@@ -87,6 +87,7 @@ void cfg_load(void)
     set(cfg.user_agent, sizeof cfg.user_agent, "4nsf-navclient/" NAV_VERSION);
     wcscpy(cfg.gps_port, L"COM1:");
     cfg.gps_baud = 4800;
+    cfg.audio_claim = 2;
     wsprintfW(cfg.cache_dir, L"%scache", cfg.dir);
     cfg.http_port = 8080;
     cfg.appcom_port = 27110;
@@ -139,6 +140,9 @@ void cfg_load(void)
         else if (!strcmp(line, "voice")) cfg.voice = atoi(v);
         else if (!strcmp(line, "voice_dump")) cfg.voice_dump = atoi(v);
         else if (!strcmp(line, "net_debug")) cfg.net_debug = atoi(v);
+        else if (!strcmp(line, "audio_claim")) cfg.audio_claim = atoi(v);
+        else if (!strcmp(line, "link_window")) cfg.link_window = atoi(v);
+        else if (!strcmp(line, "link_window_test")) cfg.link_window_test = atoi(v);
         else if (!strcmp(line, "net_timeout")) cfg.net_timeout = atoi(v);
         else if (!strcmp(line, "night")) cfg.night = !strcmp(v, "auto") ? 2 : atoi(v);
         else if (!strcmp(line, "polyline_precision")) cfg.precision = atoi(v);

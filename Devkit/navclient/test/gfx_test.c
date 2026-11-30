@@ -31,7 +31,13 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof g / sizeof g[0]; i++) gfx_glyph(28 + i * 33, 106, 34, g[i].t, g[i].m, g[i].a, 0xFFFF);
     /* lane bar */
     gfx_rrect(300, 10, 150, 36, 8, gfx_rgb(22, 24, 28), 30);
-    for (int i = 0; i < 4; i++) gfx_glyph(322 + i * 36, 28, 26, M_TURN, i == 3 ? D_SLIGHT_RIGHT : D_STRAIGHT, 0, i == 3 ? 0xFFFF : gfx_rgb(110, 115, 120));
+    {
+        unsigned lanes[5] = { 1 << D_LEFT, (1 << D_LEFT) | (1 << D_STRAIGHT), 1 << D_STRAIGHT, (1 << D_STRAIGHT) | (1 << D_RIGHT), 1 << D_SLIGHT_RIGHT };
+        for (int i = 0; i < 5; i++) {
+            if (i < 2) gfx_rrect(306 + i * 28 + 1, 13, 26, 30, 6, gfx_rgb(52, 58, 68), 32);
+            gfx_lane(306 + i * 28 + 14, 28, 26, 20, lanes[i], i < 2 ? 0xFFFF : gfx_rgb(110, 115, 120));
+        }
+    }
     FILE *f = fopen(argc > 1 ? argv[1] : "gfx.ppm", "wb");
     fprintf(f, "P6 %d %d 255\n", W, H);
     for (int i = 0; i < W * H; i++) {

@@ -18,6 +18,7 @@ void gfx_rrect(int x, int y, int w, int h, int rad, uint16_t col, int alpha);
 /* manoeuvre pictogram in a size x size box around (cx, cy); type/mod are the
  * M_ and D_ values of navcore.h, angle the real exit angle for roundabouts */
 void gfx_glyph(float cx, float cy, float size, int type, int mod, int angle, uint16_t col);
+void gfx_lane(float cx, float cy, float size, float maxw, unsigned dirs, uint16_t col);     /* one lane's arrows, centred */
 /* the position marker: a white disc with a chevron pointing to heading (degrees, 0 = up) */
 void gfx_puck(float cx, float cy, float heading, uint16_t chevron);
 

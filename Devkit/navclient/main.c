@@ -34,6 +34,7 @@ static int g_njams;
 static int g_screen = SCR_MAP;
 
 /* view */
+#define CAR_AT 77                       /* while guiding the car sits this far down the screen, in percent */
 static uint32_t v_wx, v_wy;             /* world position at the anchor point */
 static int v_zoom, v_follow = 1, v_rot, v_userzoom, v_zoom_want, v_zoom_votes;
 static int g_ax, g_ay, g_cos = 65536, g_sin = 0;
@@ -271,7 +272,7 @@ static void set_view_frame(void)
     v_rot = rotated ? (int) (p_heading + 0.5f) % 360 : 0;
     if (v_follow) { v_wx = p_wx; v_wy = p_wy; }
     g_ax = W / 2;
-    g_ay = (v_follow && g_guiding) ? H * 62 / 100 : H / 2;
+    g_ay = (v_follow && g_guiding) ? H * CAR_AT / 100 : H / 2;
     g_cos = (int) (cos(v_rot * PI / 180.0) * 65536.0);
     g_sin = (int) (sin(v_rot * PI / 180.0) * 65536.0);
 }
@@ -410,6 +411,53 @@ static void draw_route(void)
     for (int i = 0; i < n; i++) gfx_line(seg[i][0], seg[i][1], seg[i][2], seg[i][3], wide - 3.5f, C_BLUE, 32);
 }
 
+static uint16_t jam_colour(const jam_t *j)
+{
+    return j->type == 7 || !strcmp(j->what, "stationary traffic") ? gfx_rgb(214, 40, 40) : gfx_rgb(240, 136, 16);
+}
+
+/* The stretches of the route that the traffic feed reports as slow, drawn over
+ * the blue line from the tail of the queue to its head, with the delay beside
+ * the tail while that is still ahead. */
+static void draw_jams(void)
+{
+    const route_t *r = g_route;
+    float wide = (v_zoom >= 15 ? 10.0f : v_zoom >= 12 ? 8.0f : 6.5f) - 3.5f;
+    float here = g_guide.snap.seg >= 0 ? g_guide.snap.progress : 0;
+    if (!r || !g_guiding) return;
+    for (int k = 0; k < g_njams; k++) {
+        const jam_t *j = &g_jams[k];
+        float a = j->from > here ? j->from : here, b = j->progress;
+        int tx = 0, ty = 0, tag = 0;
+        if (b - a < 30) continue;
+        for (int i = 1; i < r->npts; i++) {
+            float c0 = r->cum[i - 1], c1 = r->cum[i], t0, t1;
+            int32_t dx, dy;
+            int ax, ay, bx, by;
+            double x0, y0, x1, y1;
+            if (c1 <= a || c1 - c0 < 0.01f) continue;
+            if (c0 >= b) break;
+            t0 = a > c0 ? (a - c0) / (c1 - c0) : 0;
+            t1 = b < c1 ? (b - c0) / (c1 - c0) : 1;
+            dx = (int32_t) (r->wx[i] - r->wx[i - 1]); dy = (int32_t) (r->wy[i] - r->wy[i - 1]);
+            w2s(r->wx[i - 1] + (uint32_t) (int32_t) (dx * t0), r->wy[i - 1] + (uint32_t) (int32_t) (dy * t0), &ax, &ay);
+            w2s(r->wx[i - 1] + (uint32_t) (int32_t) (dx * t1), r->wy[i - 1] + (uint32_t) (int32_t) (dy * t1), &bx, &by);
+            if (c0 <= a && a > here + 1) { tx = ax; ty = ay; tag = 1; }
+            x0 = ax; y0 = ay; x1 = bx; y1 = by;
+            if (clip_seg(&x0, &y0, &x1, &y1)) gfx_line((float) x0, (float) y0, (float) x1, (float) y1, wide, jam_colour(j), 32);
+        }
+        if (tag && j->delay_min > 0 && tx > 20 && tx < W - 110 && ty > 20 && ty < H - 60) {
+            char msg[24];
+            int w;
+            snprintf(msg, sizeof msg, "+%d min", j->delay_min);
+            w = text_w(f_small, msg) + 16;
+            gfx_rrect(tx + 13, ty - 9, w, 22, 11, 0x0000, 6);
+            gfx_rrect(tx + 12, ty - 11, w, 22, 11, jam_colour(j), 32);
+            text(tx + 12, ty - 11, w, 22, f_small, rgb(255, 255, 255), msg, DT_CENTER | DT_VCENTER);
+        }
+    }
+}
+
 static void dot(uint32_t wx, uint32_t wy, float rad, uint16_t fillc, uint16_t edge)
 {
     int sx, sy;
@@ -436,12 +484,9 @@ static void draw_lanes(const step_t *s, int x, int y, int w)
 {
     int bw = 28, total = s->nlanes * bw, x0 = x + (w - total) / 2;
     for (int i = 0; i < s->nlanes; i++) {
-        int valid = s->lanes[i] & LANE_VALID, any = 0;
-        uint16_t col = valid ? C_WHITE : gfx_rgb(96, 100, 108);
+        int valid = s->lanes[i] & LANE_VALID;
         if (valid) gfx_rrect(x0 + i * bw + 1, y, bw - 2, 30, 6, gfx_rgb(52, 58, 68), 32);
-        for (int m = D_UTURN; m <= D_SHARP_RIGHT; m++)
-            if (s->lanes[i] & (1 << m)) { gfx_glyph(x0 + i * bw + bw / 2.0f, y + 15.0f, 26, M_TURN, m, 0, col); any = 1; }
-        if (!any) gfx_glyph(x0 + i * bw + bw / 2.0f, y + 15.0f, 26, M_TURN, D_STRAIGHT, 0, col);
+        gfx_lane(x0 + i * bw + bw / 2.0f, y + 15.0f, 26, bw - 8.0f, s->lanes[i], valid ? C_WHITE : gfx_rgb(96, 100, 108));
     }
 }
 
@@ -514,6 +559,15 @@ static void draw_arrival_card(void)
         snprintf(sp, sizeof sp, "%d", (int) (g_gps.speed * 3.6f + 0.5f));
         text(8, y - 47, 44, 26, f_bold, rgb(255, 255, 255), sp, DT_CENTER | DT_VCENTER);
         text(8, y - 25, 44, 12, f_tiny, rgb(150, 158, 170), "km/h", DT_CENTER | DT_VCENTER);
+        if (g_gps.limit > 0) {
+            /* the road's speed limit as Navigon knows it: a round sign beside the speed */
+            char lim[8];
+            gfx_disc(78, y - 28.0f, 20, gfx_rgb(255, 255, 255), 32);
+            gfx_ring(78, y - 28.0f, 18, 4, gfx_rgb(214, 30, 30), 32);
+            block(58, y - 48, 40, 40);
+            snprintf(lim, sizeof lim, "%d", g_gps.limit);
+            text(58, y - 41, 40, 26, g_gps.limit >= 100 ? f_small : f_bold, rgb(20, 20, 20), lim, DT_CENTER | DT_VCENTER);
+        }
     }
 }
 
@@ -589,10 +643,12 @@ static void draw_map_screen(void)
         dot(g_route->wx[n->pt], g_route->wy[n->pt], 6, C_WHITE, gfx_rgb(14, 70, 190));
     }
     if (g_pin) dot(pin_wx, pin_wy, 8, gfx_rgb(255, 150, 0), C_WHITE);
+    draw_jams();
     for (int i = 0; g_guiding && i < g_njams; i++) {
         uint32_t jx, jy;
+        if (g_jams[i].progress - g_jams[i].from >= 30) continue;        /* drawn as a stretch of the route */
         world_from_ll(g_jams[i].lat, g_jams[i].lon, &jx, &jy);
-        dot(jx, jy, 7, g_jams[i].type == 7 ? gfx_rgb(200, 40, 40) : gfx_rgb(232, 130, 20), C_WHITE);
+        dot(jx, jy, 7, jam_colour(&g_jams[i]), C_WHITE);
     }
     w2s(p_wx, p_wy, &sx, &sy);
     gfx_puck((float) sx, (float) sy, p_heading - v_rot, g_gps.valid ? C_BLUE : gfx_rgb(140, 140, 140));
@@ -654,16 +710,22 @@ static void draw_map_screen(void)
         /* the next obstruction ahead on the route: road, delay or kind, distance. A tap tells more. */
         for (int i = 0; i < g_njams; i++) {
             const jam_t *j = &g_jams[i];
-            float ahead = j->progress - g_guide.snap.progress;
-            char msg[80], d[24];
-            int w;
-            if (ahead < -300) continue;
-            fmt_dist(ahead > 0 ? ahead : 0, d, sizeof d);
-            if (j->delay_min > 0) snprintf(msg, sizeof msg, "%s +%d min, %s", j->road, j->delay_min, d);
-            else snprintf(msg, sizeof msg, "%s %s, %s", j->road, j->type == 7 ? "closed" : j->type == 4 ? "jam" : "incident", d);
-            pill(W - 150, 16, msg, j->type == 7 ? gfx_rgb(190, 36, 36) : gfx_rgb(214, 120, 20), rgb(255, 255, 255));
+            float ahead = j->from - g_guide.snap.progress, left = j->progress - g_guide.snap.progress;
+            const char *kind = j->type == 7 ? "closed" : j->type == 4 ? "jam" : "incident";
+            char msg[80], d[24], what[24];
+            int w, x1 = W - 54;
+            if (left < -300) continue;
+            /* before the queue: how far to its tail; inside it: how much of it is left */
+            if (j->delay_min > 0) snprintf(what, sizeof what, "+%d min", j->delay_min);
+            else snprintf(what, sizeof what, "%s", kind);
+            fmt_dist(ahead > 0 ? ahead : left > 0 ? left : 0, d, sizeof d);
+            snprintf(msg, sizeof msg, "%s %s %s %s", j->road, what, ahead > 0 || left <= 0 ? "in" : "for", d);
             w = text_w(f_small, msg) + 28;
-            if (g_nbtn < 64) { btn_t b = { B_TRAFFIC, W - 150 - w / 2, 12, w, 36 }; g_btn[g_nbtn++] = b; }
+            if (w > x1 - 252) w = x1 - 252;
+            gfx_rrect(x1 - w + 1, 18, w, 28, 14, 0x0000, 6);
+            gfx_rrect(x1 - w, 16, w, 28, 14, jam_colour(j), 30);
+            text(x1 - w + 12, 16, w - 24, 28, f_small, rgb(255, 255, 255), msg, DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+            if (g_nbtn < 64) { btn_t b = { B_TRAFFIC, x1 - w, 12, w, 36 }; g_btn[g_nbtn++] = b; }
             break;
         }
     }
@@ -1244,8 +1306,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_TRAFFIC: {
         int before = g_njams;
         g_njams = g_guiding ? traffic_on_route(g_route, g_jams, 6) : 0;
-        if (g_njams) nlog("traffic: %d on the route, the first is %s %s, +%d min, %.1f km along it", g_njams, g_jams[0].road,
-                          g_jams[0].what, g_jams[0].delay_min, g_jams[0].progress / 1000);
+        if (g_njams) nlog("traffic: %d on the route, the first is %s %s, +%d min, its tail %.1f km along it", g_njams, g_jams[0].road,
+                          g_jams[0].what, g_jams[0].delay_min, g_jams[0].from / 1000);
         if (g_njams > before) toast("Traffic on your route: %s %s", g_jams[0].road, g_jams[0].what);
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -1335,7 +1397,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN);
     if (W > 800 || W < 240) { W = 480; H = 272; }
     {   /* the rotated view samples a square north-up map that covers the screen at any angle */
-        int ay = H * 62 / 100, reach = (int) sqrt((double) (W / 2) * (W / 2) + (double) ay * ay) + 4;
+        int ay = H * CAR_AT / 100, reach = (int) sqrt((double) (W / 2) * (W / 2) + (double) ay * ay) + 4;
         MS = reach * 2;
         g_map = malloc((size_t) MS * MS * 2);
     }
