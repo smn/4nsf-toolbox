@@ -212,12 +212,14 @@ What a real unit showed (a 2015 VW up! with an iPhone hotspot):
   also copies the receiver's sentences to `COM4:`, as the
   [4nsf-devkit](https://github.com/mrnfrancesco/4nsf-devkit) project found;
   the client reads that port when it is configured and falls back to the
-  broadcasts. Reading `COM4:` is not yet tested with this client.
+  broadcasts. On the unit the first fix from `COM4:` arrives within a second
+  of starting.
 - **The data link is very slow.** Internet from the phone arrives at about
-  1.35 KB/s and drops for seconds at a time. The cause is not known. One
-  lead is a window setting of the network adapter that the unit's software
-  sets to 300; `link_window_test=1` in the ini measures downloads with
-  other values. Everything else follows from this number.
+  1.35 KB/s and drops for seconds at a time. The cause is not known. A
+  window setting of the network adapter, which the unit's software sets to
+  300, is not it: `link_window_test=1` in the ini measured the same 30 KB
+  download at 1.4 KB/s as found and with 300, 1.1 with 1200 and 1.3 with
+  4800. Everything else follows from this number.
 - **TLS.** A fresh handshake takes 4 to 8 seconds, most of it the download
   of the certificates. Resumed sessions (TLS 1.3 tickets) take under a
   second, so the client keeps connections open and resumes where it can.

@@ -278,17 +278,20 @@ static int window_measure(const char *label)
 
 static DWORD WINAPI window_test(LPVOID arg)
 {
-    static const int values[] = { 300, 1200, 4800, 19200, 65535 };
+    /* larger values were tried once (19200, 65535): no download completed with them */
+    static const int values[] = { 300, 1200, 4800 };
     int best = 0, best_rate, base;
     char label[32];
     (void) arg;
+    /* the traffic refresh and tile downloads wait from the start: they would share the link */
+    InterlockedIncrement(&net_urgent);
     /* wait for the link: up to two minutes for a first good answer */
     for (int i = 0; i < 120 && !net_last_ok; i++) Sleep(1000);
-    if (!cfg.traffic_url[0]) { nlog("window: no traffic_url to measure with"); return 0; }
+    if (!cfg.traffic_url[0]) { nlog("window: no traffic_url to measure with"); InterlockedDecrement(&net_urgent); return 0; }
     window_measure("warm-up, with the handshake");
     base = window_measure("as found");
-    best_rate = base;
-    for (int i = 0; i < 5; i++) {
+    best_rate = base + base / 5;                    /* a fifth faster or it is noise */
+    for (int i = 0; i < 3; i++) {
         int rate;
         if (!window_set(values[i])) break;
         Sleep(500);
@@ -297,7 +300,8 @@ static DWORD WINAPI window_test(LPVOID arg)
         if (rate > best_rate) { best_rate = rate; best = values[i]; }
     }
     if (best) { window_set(best); nlog("window: fastest was %d with %d bytes/s (as found: %d)", best, best_rate, base); }
-    else { window_set(300); nlog("window: nothing was faster than as found (%d bytes/s), back to 300", base); }
+    else { window_set(300); nlog("window: nothing was clearly faster than as found (%d bytes/s), back to 300", base); }
+    InterlockedDecrement(&net_urgent);
     return 0;
 }
 
