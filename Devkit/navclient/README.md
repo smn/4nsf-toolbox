@@ -243,12 +243,16 @@ What a real unit showed (a 2015 VW up! with an iPhone hotspot):
 - **Drawing.** A tile from the offline map takes 39 to 46 ms, a frame of
   the guidance view 50 to 68 ms.
 - **Voice** plays through `waveOut`. So that the car radio plays it while
-  the unit is docked, the client announces each prompt to the VW menu
+  the unit is docked, the client can announce each prompt to the VW menu
   (AppCom message 29, `audio_claim` in the ini), a recipe from the
-  4nsf-devkit project. Not yet tested in the car.
+  4nsf-devkit project. **This is off by default, and should stay off.** On
+  the one drive with it on (priority 2), while a phone streamed audio over
+  Bluetooth, the radio switched to "phone" and nothing brought the audio
+  back until the car was restarted. Whether the claim, the release or the
+  priority is at fault is not known.
 - **Speed limit.** The second number in Navigon's speed broadcast is the
-  limit of the current road; it is shown as a sign beside the speed. Not
-  yet tested on the unit.
+  limit of the current road; it is shown as a sign beside the speed.
+  Navigon reports limits on some roads and "unknown" on others.
 - **Crashes.** When an add-on app crashes, the unit's error reporter resets
   the whole unit. Code built for ARMv6 must not use unaligned memory
   access (`-mno-unaligned-access`); that was the one crash seen.

@@ -87,7 +87,7 @@ void cfg_load(void)
     set(cfg.user_agent, sizeof cfg.user_agent, "4nsf-navclient/" NAV_VERSION);
     wcscpy(cfg.gps_port, L"COM1:");
     cfg.gps_baud = 4800;
-    cfg.audio_claim = 2;
+    cfg.audio_claim = 0;                /* off: in the car it left the radio stuck on its phone source */
     wsprintfW(cfg.cache_dir, L"%scache", cfg.dir);
     cfg.http_port = 8080;
     cfg.appcom_port = 27110;
