@@ -479,7 +479,7 @@ static int gunzip(http_resp_t *r)
 /* one request on an open connection; returns 0 and *keep, or -1 */
 static int exchange(conn_t *c, const char *host, const char *path, http_resp_t *r, int *keep)
 {
-    char line[1024], *req;
+    char line[2048], *req;
     int n, clen = -1, chunked = 0, close_ = 0, gz = 0;
     size_t reqlen = strlen(path) + strlen(host) + 256;
     req = malloc(reqlen);
@@ -502,6 +502,7 @@ static int exchange(conn_t *c, const char *host, const char *path, http_resp_t *
         else if (!_stricmp(line, "Transfer-Encoding") && strstr(v, "chunked")) chunked = 1;
         else if (!_stricmp(line, "Connection") && !_strnicmp(v, "close", 5)) close_ = 1;
         else if (!_stricmp(line, "Content-Type")) { strncpy(r->ctype, v, sizeof r->ctype - 1); }
+        else if (!_stricmp(line, "Location")) { strncpy(r->location, v, sizeof r->location - 1); }
         else if (!_stricmp(line, "Content-Encoding") && strstr(v, "gzip")) gz = 1;
     }
     if (n < 0) return -1;

@@ -5,11 +5,14 @@
  *   GET /                     a page with a text box (open it in the phone's browser)
  *   GET /nav?q=ADDRESS        navigate to an address or place name
  *   GET /nav?lat=..&lon=..    navigate to coordinates (optional &name=..)
+ *   GET /nav?url=SHARED       navigate to what a maps app shares: a link from
+ *                             Apple Maps or Google Maps, or any text (share.c);
+ *                             &text=SHARED is used when url is empty
  *   GET /stop                 end guidance
  *   GET /status               JSON: position, route, next manoeuvre
  *   GET /steps                the instructions of the current route as text
  *
- * An iOS Shortcut needs one "Get contents of URL" action on /nav.
+ * An iOS Shortcut needs one "Get contents of URL" action on /nav?url=.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,9 +73,41 @@ static const char k_page[] =
     "<p><button style='font-size:18px;padding:.5em 1.5em'>Navigate</button></form>"
     "<p><a href=/stop>Stop guidance</a> &middot; <a href=/status>Status</a></body>";
 
+/* What a maps app shared, into *d. A short link is asked for (not followed
+ * by the phone: it may send it as it is) and the address it redirects to is
+ * read instead; a few hops at most. Returns 0 when there is no place in it. */
+static int from_share(const char *in, dest_t *d)
+{
+    char text[1800];
+    strncpy(text, in, sizeof text - 1); text[sizeof text - 1] = 0;
+    for (int hop = 0; hop < 4; hop++) {
+        char name[96], query[1800];
+        int kind = share_parse(text, &d->lat, &d->lon, name, sizeof name, query, sizeof query);
+        if (name[0] && !d->name[0]) { strncpy(d->name, name, sizeof d->name - 1); }
+        if (kind == SHARE_POINT) { d->have_ll = 1; return 1; }
+        if (kind == SHARE_TEXT) { strncpy(d->query, query, sizeof d->query - 1); return 1; }
+        if (kind != SHARE_FOLLOW) break;
+        {
+            http_resp_t r;
+            int rc;
+            InterlockedIncrement(&net_urgent);
+            rc = http_get(query, &r);
+            InterlockedDecrement(&net_urgent);
+            nlog("http: short link answered %d, %s", rc == 0 ? r.status : -1, rc == 0 && r.location[0] ? "with an address" : "without an address");
+            if (rc != 0) return 0;
+            free(r.body);
+            if (!r.location[0]) break;
+            strcpy(text, r.location);
+        }
+    }
+    /* a link that gave nothing, but a name came with it: search for that */
+    if (d->name[0]) { strncpy(d->query, d->name, sizeof d->query - 1); return 1; }
+    return 0;
+}
+
 static void handle(SOCKET c)
 {
-    char req[2048], *path, *query, *sp;
+    char req[4096], *path, *query, *sp;
     int got = 0, n;
     DWORD to = (DWORD) cfg.net_timeout * 1000;
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *) &to, sizeof to);
@@ -105,19 +140,48 @@ static void handle(SOCKET c)
         PostMessageW(g_notify, WM_APP_STOP, 0, 0);
         reply(c, 200, "text/plain", "Guidance stopped.\n");
     } else if (!strcmp(path, "/nav")) {
-        char lat[32], lon[32];
+        char lat[32], lon[32], shared[1800];
         dest_t *d = calloc(1, sizeof *d);
+        int failed = 0;
         param(query, "q", d->query, sizeof d->query);
         param(query, "name", d->name, sizeof d->name);
         if (param(query, "lat", lat, sizeof lat) && param(query, "lon", lon, sizeof lon)) {
             d->have_ll = 1; d->lat = atof(lat); d->lon = atof(lon);
         }
-        if (!d->have_ll && !d->query[0]) {
+        /* something shared, or a link pasted into the text box of the page */
+        int given = param(query, "url", shared, sizeof shared);
+        /* the shortcut sends the shared item as text, and its link with a short one expanded */
+        {
+            char text[1800], *h;
+            int has_text = param(query, "text", text, sizeof text);
+            if (!shared[0] && has_text) { strcpy(shared, text); given = 1; }
+            else if (shared[0] && has_text && (h = strstr(text, "http")) != NULL && h > text) {
+                /* the link the phone expanded, with the name that stood before it in the text */
+                size_t nl = (size_t) (h - text), ul = strlen(shared);
+                if (nl + ul + 1 < sizeof shared) {
+                    memmove(shared + nl, shared, ul + 1);
+                    memcpy(shared, text, nl);
+                }
+            }
+        }
+        if (!given && strstr(d->query, "://")) strcpy(shared, d->query);
+        if (shared[0]) {
+            d->query[0] = 0; d->have_ll = 0;
+            failed = !from_share(shared, d);
+        }
+        if (given && !shared[0]) {
             free(d);
-            reply(c, 400, "text/plain", "Give q=ADDRESS or lat=..&lon=..\n");
+            reply(c, 400, "text/plain", "Nothing arrived: the shortcut sent an empty text.\n");
+        } else if (failed) {
+            free(d);
+            reply(c, 400, "text/plain", "No place found in what was shared.\n");
+        } else if (!d->have_ll && !d->query[0]) {
+            free(d);
+            reply(c, 400, "text/plain", "Give q=ADDRESS, lat=..&lon=.. or url=SHARED\n");
         } else {
             char msg[400];
-            if (d->have_ll) snprintf(msg, sizeof msg, "Sent to the car: %.5f, %.5f %s\n", d->lat, d->lon, d->name);
+            if (d->have_ll && d->name[0]) snprintf(msg, sizeof msg, "Sent to the car: %s\n", d->name);
+            else if (d->have_ll) snprintf(msg, sizeof msg, "Sent to the car: %.5f, %.5f\n", d->lat, d->lon);
             else snprintf(msg, sizeof msg, "Sent to the car: %s\n", d->query);
             PostMessageW(g_notify, WM_APP_DEST, 0, (LPARAM) d);
             reply(c, 200, "text/plain", msg);
@@ -144,6 +208,21 @@ static DWORD WINAPI server(LPVOID arg)
         shutdown(c, SD_SEND);
         Sleep(50);
         closesocket(c);
+    }
+}
+
+/* "172.20.10.2:8080", what the phone has to call; empty without a network */
+void httpd_address(char *out, int n)
+{
+    char host[128];
+    struct hostent *he;
+    out[0] = 0;
+    if (cfg.http_port <= 0 || gethostname(host, sizeof host) != 0 || !(he = gethostbyname(host))) return;
+    for (int i = 0; he->h_addr_list[i]; i++) {
+        const unsigned char *a = (const unsigned char *) he->h_addr_list[i];
+        if (a[0] == 127 || (a[0] == 169 && a[1] == 254)) continue;       /* not this unit itself, not "no address yet" */
+        snprintf(out, n, "%u.%u.%u.%u:%d", a[0], a[1], a[2], a[3], cfg.http_port);
+        return;
     }
 }
 

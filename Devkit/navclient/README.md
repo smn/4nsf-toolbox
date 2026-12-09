@@ -90,18 +90,48 @@ around the Großer Stern and Ernst-Reuter-Platz and out over the Kaiserdamm.
 On the unit a destination is typed on the screen, picked from the saved
 places, or set with a tap on the map.
 
-The client also has a small HTTP interface on port 8080. It is what the
-emulator workflow and scripts use. Reaching it from a phone over the
-unit's Bluetooth link has not been tested, so do not count on it in the
-car.
+The client also has a small HTTP interface on port 8080. A phone whose
+hotspot the unit uses over Bluetooth can reach it: the unit is a device on
+the phone's small network. With an iPhone the unit gets `172.20.10.2` as
+long as it is the only device on the hotspot; the menu screen shows the
+address in its top right corner. `http://172.20.10.2:8080/` in the phone's
+browser gives a page with a text box (seen working on the unit).
 
 | | |
 |---|---|
 | `GET /nav?q=Olympiastadion+Berlin` | navigate to an address or place |
 | `GET /nav?lat=52.5146&lon=13.2398&name=Stadium` | navigate to coordinates |
+| `GET /nav?url=...&text=...` | navigate to what a maps app shares: a link from Apple Maps or Google Maps, a `geo:` address, coordinates or plain text; `text` is used when `url` is empty |
 | `GET /stop` | end guidance |
 | `GET /status` | JSON: position, speed, destination, next manoeuvre, remaining distance |
 | `GET /steps` | the instructions of the current route as text |
+
+### Send to car from the iPhone
+
+A Shortcut puts "Send to car" in the share sheet of Apple Maps, Google
+Maps and anything else that shares a place or an address. Both apps were
+seen working with a unit this way.
+
+Install it by opening [`shortcut/Send to car.shortcut`](shortcut/Send%20to%20car.shortcut)
+on the iPhone (AirDrop it, or open it from this page) and allow it to
+connect to `172.20.10.2` when asked. It is signed for anyone to add; iOS
+shows its actions first. `shortcut/build.py` generates it, for another
+address or to see what it does:
+
+1. Get the text of what was shared.
+2. Find a link in that text and expand it on the phone. Google Maps shares
+   only a short link (`maps.app.goo.gl/...`); the unit could not fetch it
+   itself, for a reason not found, and the phone has the fast connection.
+3. Call `http://172.20.10.2:8080/nav?url=EXPANDED&text=TEXT`.
+4. Show the unit's answer as a notification: "Sent to the car: ...".
+
+The unit works out the destination (`share.c`): coordinates and a name
+when the link has them, else the name or address as a search. Apple Maps
+shares a name and a directions link with the address; Google's expanded
+link is the address of its cookie consent page with the real link inside,
+which holds the name and address as text. Both therefore end in the unit's
+address search, which took 24 to 36 s on the unit's link. The formats are
+covered by a host test (`make navclient-test`).
 
 AppCom message 12 (docs/appcom.md) is accepted as well; receiving it from
 the VW phone application on a real unit is untested.

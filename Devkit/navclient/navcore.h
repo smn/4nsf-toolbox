@@ -109,4 +109,8 @@ int step_spoken(const step_t *s);
  * each followed by its spoken text */
 extern const char *const voice_clips[][2];
 
+/* ---- share.c --------------------------------------------------------------- */
+enum { SHARE_NONE, SHARE_POINT, SHARE_TEXT, SHARE_FOLLOW };
+int share_parse(const char *in, double *lat, double *lon, char *name, int nn, char *query, int nq);
+
 #endif

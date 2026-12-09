@@ -81,7 +81,7 @@ $(BIN)/sertun.exe: tunnel/sertun.c | $(BIN)
 # bin/NavClient/ is the folder to copy into \My Flash Disk\Apps on the device
 NAV := navclient
 NAV_SRC := $(NAV)/main.c $(NAV)/util.c $(NAV)/net.c $(NAV)/tiles.c $(NAV)/gps.c $(NAV)/voice.c \
-           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/appcom.c $(NAV)/link.c $(NAV)/vmap.c $(NAV)/places.c $(NAV)/traffic.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
+           $(NAV)/search.c $(NAV)/httpd.c $(NAV)/share.c $(NAV)/appcom.c $(NAV)/link.c $(NAV)/vmap.c $(NAV)/places.c $(NAV)/traffic.c $(NAV)/json.c $(NAV)/route.c $(NAV)/guide.c $(NAV)/gfx.c
 NAV_OUT := $(BIN)/NavClient
 
 navclient:
@@ -112,6 +112,8 @@ navclient-voice: | $(NAV_OUT)
 # and a picture of the pictograms and cards (PPM) to judge the drawing code
 navclient-test:
 	$(NAV)/test/run.sh
+	cc -O1 -g -Wall -fsanitize=address,undefined -o $(BIN)/share_test $(NAV)/share.c $(NAV)/test/share_test.c -lm
+	$(BIN)/share_test
 	cc -O1 -Wall -o $(BIN)/gfx_test $(NAV)/gfx.c $(NAV)/test/gfx_test.c -lm
 	$(BIN)/gfx_test $(BIN)/gfx_test.ppm
 	@echo "drawing sample: $(BIN)/gfx_test.ppm"

@@ -749,6 +749,14 @@ static void draw_menu(void)
                               cfg.heading_up ? "Map: heading up" : "Map: north up", "Back to the map", "Exit" };
     fill(0, 0, W, H, rgb(12, 14, 18));
     text(12, 0, W - 24, 30, f_bold, rgb(200, 210, 222), "Navigation", DT_VCENTER);
+    {   /* where the phone sends destinations to */
+        char addr[40], line[64];
+        httpd_address(addr, sizeof addr);
+        if (addr[0]) {
+            snprintf(line, sizeof line, "from the phone: %s", addr);
+            text(W / 2, 0, W / 2 - 12, 30, f_tiny, rgb(130, 140, 154), line, DT_VCENTER | DT_RIGHT);
+        }
+    }
     for (int i = 0; i < 10; i++) {
         int needs_route = ids[i] == M_STOP || ids[i] == M_REPEAT || ids[i] == M_OVERVIEW || ids[i] == M_STEPS;
         button(ids[i], 6 + (i % 2) * (W / 2), 32 + (i / 2) * 48, W / 2 - 12, 43, label[i], f_med, !needs_route || g_guiding);

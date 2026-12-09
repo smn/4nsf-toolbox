@@ -44,7 +44,11 @@ void to_wide(const char *utf8, wchar_t *out, int n);
 void to_utf8(const wchar_t *w, char *out, int n);
 
 /* ---- net.c: HTTP(S) client with keep-alive --------------------------------- */
-typedef struct { int status; char *body; int len; char ctype[48]; int packed; /* bytes received if it came gzipped */ } http_resp_t;
+typedef struct {
+    int status; char *body; int len; char ctype[48];
+    int packed;                 /* bytes received if it came gzipped */
+    char location[1800];        /* where a 3xx answer points; redirects are not followed */
+} http_resp_t;
 void net_init(void);
 void link_init(void);                   /* link.c: logs the addresses and the dial-up link */
 /* 0 = got an answer (see status), <0 = no connection; free r->body afterwards */
@@ -117,6 +121,7 @@ int geocode(const char *query, double near_lat, double near_lon, place_t *out, i
 /* ---- httpd.c, appcom.c: destinations from outside --------------------------- */
 typedef struct { int have_ll; double lat, lon; char query[240]; char name[96]; } dest_t;
 void httpd_init(HWND notify);
+void httpd_address(char *out, int n);      /* "address:port" for the phone, or empty */
 void appcom_init(HWND notify);
 void appcom_sound(int released);        /* tell the VW menu our voice starts (0) or has ended (1) */
 void app_status_json(char *out, int len);               /* main.c */
