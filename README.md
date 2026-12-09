@@ -83,3 +83,7 @@ TotalCommander is a powerful file management application that provides a user-fr
 #### VWBeamlight
 VWBeamlight is an app that adds a high beam animation to the screen of your device. This app was originally distributed with VW firmwares and wasn't included in Seat and Skoda distributions. 
 
+
+## Related work
+
+[mrnfrancesco/4nsf-devkit](https://github.com/mrnfrancesco/4nsf-devkit) is a separate development kit for the same unit, with its own notes on the system (applications, car interface, media and audio). Worth reading alongside this repository.

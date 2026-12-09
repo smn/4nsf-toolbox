@@ -35,6 +35,11 @@ static int g_screen = SCR_MAP;
 
 /* view */
 #define CAR_AT 77                       /* while guiding the car sits this far down the screen, in percent */
+#define CARD_W 240                      /* width of the instruction card at the top left */
+/* ... and sideways in the middle of the open strip between the instruction
+ * card on the left and the round buttons on the right, so that the road ahead
+ * runs up beside the card instead of under it */
+#define CAR_X ((6 + CARD_W + W - 54) / 2)
 static uint32_t v_wx, v_wy;             /* world position at the anchor point */
 static int v_zoom, v_follow = 1, v_rot, v_userzoom, v_zoom_want, v_zoom_votes;
 static int g_ax, g_ay, g_cos = 65536, g_sin = 0;
@@ -271,7 +276,7 @@ static void set_view_frame(void)
     int rotated = v_follow && cfg.heading_up && g_guiding;
     v_rot = rotated ? (int) (p_heading + 0.5f) % 360 : 0;
     if (v_follow) { v_wx = p_wx; v_wy = p_wy; }
-    g_ax = W / 2;
+    g_ax = (v_follow && g_guiding) ? CAR_X : W / 2;
     g_ay = (v_follow && g_guiding) ? H * CAR_AT / 100 : H / 2;
     g_cos = (int) (cos(v_rot * PI / 180.0) * 65536.0);
     g_sin = (int) (sin(v_rot * PI / 180.0) * 65536.0);
@@ -495,7 +500,7 @@ static void draw_turn_card(void)
 {
     const route_t *r = g_route;
     const step_t *n = g_guide.next >= 0 ? &r->steps[g_guide.next] : NULL;
-    int x = 6, y = 6, w = 240;
+    int x = 6, y = 6, w = CARD_W;
     if (g_guide.snap.lateral > 50 && !g_guide.arrived) {
         card(x, y, w, 44, 12);
         text(x + 16, y, w - 24, 44, f_med, rgb(255, 205, 90), g_req_busy ? "Recalculating the route..." : "Off the route", DT_VCENTER);
@@ -1397,7 +1402,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN);
     if (W > 800 || W < 240) { W = 480; H = 272; }
     {   /* the rotated view samples a square north-up map that covers the screen at any angle */
-        int ay = H * CAR_AT / 100, reach = (int) sqrt((double) (W / 2) * (W / 2) + (double) ay * ay) + 4;
+        int ay = H * CAR_AT / 100, ax = CAR_X > W / 2 ? CAR_X : W / 2;
+        int reach = (int) sqrt((double) ax * ax + (double) ay * ay) + 4;
         MS = reach * 2;
         g_map = malloc((size_t) MS * MS * 2);
     }

@@ -117,13 +117,27 @@ void traffic_refresh(void)
     SetEvent(g_wake);
 }
 
+/* is the road number one of those in a step's ref ("A12; E35")? */
+static int on_road(const char *ref, const char *road)
+{
+    size_t n = strlen(road);
+    for (const char *p = ref; (p = strstr(p, road)) != NULL; p += n) {
+        int before = p == ref || p[-1] == ' ' || p[-1] == ';' || p[-1] == ',';
+        int after = p[n] == 0 || p[n] == ' ' || p[n] == ';' || p[n] == ',';
+        if (before && after) return 1;
+    }
+    return 0;
+}
+
 /* The obstructions that lie on the route, sorted by distance along it.
  * An obstruction counts when its coordinate is within 12 m of the route
  * line. The feed puts the coordinate on the carriageway concerned: measured
  * against routes driven past four obstructions, it lay 0 to 1 m from the
  * route in the right direction and 18 to 150 m from the one coming back.
- * The coordinate is taken as the head of the queue (the far end), which then
- * reaches back along the route by the reported length. */
+ * The coordinate is the head of the queue (the far end: in four entries of
+ * the form "between X and Y" it lay at Y), which then reaches back along the
+ * route by the reported length. A queue whose head lies past the point where
+ * the route leaves the road is not found at all: the feed has no geometry. */
 int traffic_on_route(const route_t *r, jam_t *out, int max)
 {
     int n = 0;
@@ -140,6 +154,23 @@ int traffic_on_route(const route_t *r, jam_t *out, int max)
         j.progress = s.progress;
         j.from = s.progress - (j.length_m > 0 ? j.length_m : 0);
         if (j.from < 0) j.from = 0;
+        /* a queue on the A12 does not reach back onto the street that leads
+         * to it: keep the stretch on the steps of the route that carry the
+         * obstruction's road number */
+        if (j.road[0] && r->nsteps > 0) {
+            int st = 0;
+            while (st + 1 < r->nsteps && r->steps[st + 1].at <= j.progress) st++;
+            if (on_road(r->steps[st].ref, j.road)) {
+                while (st > 0 && r->steps[st].at > j.from && on_road(r->steps[st - 1].ref, j.road)) st--;
+                if (r->steps[st].at > j.from) j.from = r->steps[st].at;
+            }
+        }
+        /* the delay is that of the whole queue: count the share of it that
+         * the route goes through */
+        if (j.length_m > 0 && j.delay_min > 0 && j.progress - j.from < j.length_m) {
+            j.delay_min = (int) (j.delay_min * (j.progress - j.from) / j.length_m + 0.5f);
+            if (j.delay_min < 1) j.delay_min = 1;
+        }
         for (k = n; k > 0 && out[k - 1].progress > j.progress; k--)
             if (k < max) out[k] = out[k - 1];
         if (k < max) out[k] = j;

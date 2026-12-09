@@ -98,7 +98,8 @@ static void battery(int force)
         /* how busy the whole unit was since the last line: to tell a starved processor from a starved link */
         static DWORD idle0, tick0;
         DWORD idle = GetIdleTime(), tick = GetTickCount();
-        if (tick0 && idle != 0xFFFFFFFFu && tick - tick0 >= 1000)
+        /* after a sleep the idle counter can have run on while the tick count stood still */
+        if (tick0 && idle != 0xFFFFFFFFu && tick - tick0 >= 1000 && idle - idle0 <= tick - tick0)
             nlog("cpu: %lu%% busy over the last %lu s", 100 - (idle - idle0) * 100 / (tick - tick0), (tick - tick0) / 1000);
         idle0 = idle; tick0 = tick;
         nlog("power: %s, %lu mV, %ld mA, %ld C", now, ps.BatteryVoltage, (long) ps.BatteryCurrent, (long) ps.BatteryTemperature / 10);

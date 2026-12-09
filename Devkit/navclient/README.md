@@ -76,6 +76,10 @@ around the Großer Stern and Ernst-Reuter-Platz and out over the Kaiserdamm.
   dots. A pill at the top counts down to the tail of the next queue, then
   shows how much of it is left; a tap shows the details. The feed gives one
   coordinate and a length per queue: the coordinate is taken as the head.
+  Only the part of the queue on the route counts: the stretch stops where
+  the route joins the queue's road, and the delay shown is that share of
+  the whole. A queue whose head lies past the exit the route takes is not
+  found at all, since the feed has no geometry to follow it back with.
   The route itself is not changed.
 - **Position**: from an NMEA receiver on a serial port, or, on the unit,
   from the position Navigon broadcasts to add-on apps once a second.

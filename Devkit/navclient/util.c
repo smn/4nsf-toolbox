@@ -23,6 +23,24 @@ void to_utf8(const wchar_t *w, char *out, int n)
     out[n - 1] = 0;
 }
 
+/* keep the logs of the last runs: navclient.log, navclient-1.log (the one before) ... -5 */
+static void log_open(void)
+{
+    wchar_t path[MAX_PATH];
+    if (g_log) fclose(g_log);
+    for (int i = 5; i >= 1; i--) {
+        wchar_t to[300];
+        wsprintfW(to, L"%snavclient-%d.log", cfg.dir, i);
+        if (i > 1) wsprintfW(path, L"%snavclient-%d.log", cfg.dir, i - 1);
+        else wsprintfW(path, L"%snavclient.log", cfg.dir);
+        DeleteFileW(to);
+        MoveFileW(path, to);
+    }
+    wsprintfW(path, L"%snavclient.log", cfg.dir);
+    g_log = _wfopen(path, L"w");
+    g_loglines = 0;
+}
+
 void nlog(const char *fmt, ...)
 {
     char buf[700];
@@ -36,8 +54,16 @@ void nlog(const char *fmt, ...)
     wsprintfW(w, L"NAV: [%lu] %hs", GetTickCount() / 100 % 100000, buf);
     OutputDebugStringW(w);
     EnterCriticalSection(&g_loglock);
-    if (g_log && g_loglines < 20000) {
+    /* the program runs for weeks across the unit's sleeps: start a new file
+     * now and then instead of going silent, and say what day it is */
+    if (g_log && g_loglines >= 12000) log_open();
+    if (g_log) {
+        static int day;
         GetLocalTime(&st);
+        if (st.wDay != day) {
+            day = st.wDay;
+            fprintf(g_log, "date: %04d-%02d-%02d\n", st.wYear, st.wMonth, st.wDay);
+        }
         /* the wall clock, and seconds since the system started: the clock gets set while we run */
         fprintf(g_log, "%02d:%02d:%02d %7.1f %s\n", st.wHour, st.wMinute, st.wSecond, GetTickCount() / 1000.0, buf);
         fflush(g_log);
@@ -62,17 +88,7 @@ void cfg_load(void)
     GetModuleFileNameW(NULL, cfg.dir, MAX_PATH);
     bs = wcsrchr(cfg.dir, L'\\');
     if (bs) bs[1] = 0;
-    /* keep the logs of the last runs: navclient.log, navclient-1.log (the run before) ... -5 */
-    for (int i = 5; i >= 1; i--) {
-        wchar_t to[300];
-        wsprintfW(to, L"%snavclient-%d.log", cfg.dir, i);
-        if (i > 1) wsprintfW(path, L"%snavclient-%d.log", cfg.dir, i - 1);
-        else wsprintfW(path, L"%snavclient.log", cfg.dir);
-        DeleteFileW(to);
-        MoveFileW(path, to);
-    }
-    wsprintfW(path, L"%snavclient.log", cfg.dir);
-    g_log = _wfopen(path, L"w");
+    log_open();
 
     /* defaults: the keyless development services; see navclient.ini for the others */
     set(cfg.tile_url, sizeof cfg.tile_url, "https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png");
